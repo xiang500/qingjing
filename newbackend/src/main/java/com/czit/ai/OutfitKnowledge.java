@@ -33,7 +33,7 @@ public class OutfitKnowledge {
     public record Chunk(String id, String title, List<String> tags, String content) {
     }
 
-    private final List<Chunk> chunks = new ArrayList<>();
+    private volatile List<Chunk> chunks = List.of();
     private final ObjectMapper objectMapper;
     private final KnowledgeChunkMapper knowledgeMapper;
 
@@ -62,16 +62,16 @@ public class OutfitKnowledge {
             log.warn("知识库读取数据库失败，降级读取 JSON: {}", ex.getMessage());
             loaded.addAll(loadJson());
         }
-        chunks.clear();
-        chunks.addAll(loaded);
+        chunks = List.copyOf(loaded);
     }
 
     public List<Chunk> search(String query, int topK) {
-        if (query == null || query.isBlank() || chunks.isEmpty()) {
+        List<Chunk> snapshot = chunks;
+        if (query == null || query.isBlank() || snapshot.isEmpty()) {
             return List.of();
         }
         Set<String> grams = bigrams(query);
-        return chunks.stream()
+        return snapshot.stream()
                 .map(chunk -> new Scored(chunk, score(chunk, grams, query)))
                 .filter(scored -> scored.score > 0)
                 .sorted((a, b) -> Integer.compare(b.score, a.score))

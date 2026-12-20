@@ -15,4 +15,8 @@ public interface AgentTool {
     Map<String, Object> parameters();
 
     Object execute(Map<String, Object> arguments);
+
+    default Object executeForUser(long userId, Map<String, Object> arguments) {
+        return execute(arguments);
+    }
 }

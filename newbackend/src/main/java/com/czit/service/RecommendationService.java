@@ -10,14 +10,14 @@ import java.util.List;
 public interface RecommendationService {
 
     /** 曝光 / 采纳统计 */
-    record AdoptionStats(long shown, long adopted, double rate) {
+    record AdoptionStats(long shown, long adopted, double rate, long viewed, long tried, long saved) {
     }
 
     /** 记录一次推荐曝光，返回推荐记录 ID（会随 SSE recommendation 事件下发）。 */
     long record(long userId, Long sessionId, Long messageId, String name, List<Long> itemIds, Integer score);
 
-    /** 用户采纳：action = TRY_ON（去试衣镜）或 SAVE（保存套装）。 */
-    void adopt(long recommendationId, String action);
+    /** VIEW 仅记录查看。TRY_ON 附带实际试穿的单品 ID。SAVE 在套装保存成功后记录。 */
+    void adopt(long recommendationId, String action, Long clothingId);
 
     AdoptionStats stats(long userId);
 }

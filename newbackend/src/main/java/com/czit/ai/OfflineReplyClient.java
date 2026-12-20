@@ -7,7 +7,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,22 +39,27 @@ public class OfflineReplyClient implements LlmClient {
     @Override
     public void stream(List<Map<String, Object>> messages, List<Map<String, Object>> tools, LlmSink sink) {
         String question = lastUserMessage(messages);
-        long toolMessages = messages.stream().filter(message -> "tool".equals(message.get("role"))).count();
-        if (toolMessages == 0) {
-            String city = detectCity(question);
-            sink.toolCall(new LlmToolCall("call_weather", "get_weather", "{\"city\":\"" + city + "\"}"));
-            sink.toolCall(new LlmToolCall("call_wardrobe", "search_wardrobe", "{\"limit\":12}"));
+        boolean statistics = question.contains("利用率") || question.contains("没穿过") || question.contains("衣橱统计");
+        boolean forbidDress = question.contains("不穿裙") || question.contains("不要裙") || question.contains("不想穿裙") || question.contains("不穿连衣裙");
+        List<Map<String, Object>> toolMessages = messages.stream().filter(message -> "tool".equals(message.get("role"))).toList();
+        if (toolMessages.isEmpty()) {
+            if (tools == null || tools.isEmpty()) return;
+            if (statistics) {
+                sink.toolCall(new LlmToolCall("call_stats", "wardrobe_stats", "{}"));
+                return;
+            }
+            sink.toolCall(new LlmToolCall("call_weather", "get_weather", json(Map.of("city", detectCity(question)))));
+            sink.toolCall(new LlmToolCall("call_wardrobe", "search_wardrobe", "{\"limit\":12,\"balanceCategories\":true}"));
             return;
         }
 
         JsonNode weather = null;
+        JsonNode stats = null;
         List<JsonNode> items = new ArrayList<>();
-        for (Map<String, Object> message : messages) {
-            if (!"tool".equals(message.get("role"))) {
-                continue;
-            }
+        for (Map<String, Object> message : toolMessages) {
             try {
                 JsonNode payload = objectMapper.readTree(String.valueOf(message.get("content")));
+                if ("call_stats".equals(message.get("tool_call_id"))) stats = payload;
                 if (payload.has("temperature")) {
                     weather = payload;
                 }
@@ -68,6 +72,12 @@ public class OfflineReplyClient implements LlmClient {
             }
         }
 
+        if (statistics) {
+            if (stats == null || stats.has("error")) streamText("暂时无法读取衣橱统计，请稍后重试。", sink);
+            else streamText("你的衣橱共有 " + stats.path("total").asInt() + " 件，其中 "
+                    + stats.path("unworn").asInt() + " 件还没穿过。可以先用一件没穿过的单品搭配常穿单品。", sink);
+            return;
+        }
         if (items.isEmpty()) {
             streamText("衣橱里还没有可用的单品。先去「数字衣橱」录入几件常穿的衣服，"
                     + "我就能按天气和场合帮你组合出搭配了。", sink);
@@ -79,9 +89,9 @@ public class OfflineReplyClient implements LlmClient {
         String condition = weather == null ? "多云" : weather.path("condition").asText("多云");
         String occasion = detectOccasion(question);
 
-        List<JsonNode> picked = pickOutfit(items, occasion, temperature);
+        List<JsonNode> picked = pickOutfit(items, occasion, temperature, forbidDress);
         if (picked.isEmpty()) {
-            streamText("衣橱里的单品还不够组成一套完整搭配，先补一件下装或鞋履再来找我吧。", sink);
+            streamText("衣橱里的单品暂时不够组成符合条件的套装。搭一套需要上衣加下装，或一件连衣裙。", sink);
             return;
         }
 
@@ -92,8 +102,18 @@ public class OfflineReplyClient implements LlmClient {
                 .findFirst();
 
         StringBuilder text = new StringBuilder();
-        text.append("现在").append(city).append(" ").append(temperature).append("℃、").append(condition);
-        if (condition.contains("雨")) {
+        boolean liveWeather = weather != null && "open-meteo".equals(weather.path("source").asText());
+        boolean modelHasDate = !question.contains("明天") && !question.contains("后天") && !question.contains("周末");
+        if (weather == null) {
+            text.append("这次没查到天气，我先按温和气温给出建议");
+        } else if (!modelHasDate) {
+            text.append("本地策略只能参考当前天气或季节估算，暂时无法核实你问的那一天");
+        } else if (liveWeather) {
+            text.append("现在").append(city).append(" ").append(temperature).append("℃、").append(condition);
+        } else {
+            text.append(city).append("未获取到实时天气，以下按季节估算约 ").append(temperature).append("℃ 提供建议");
+        }
+        if (liveWeather && modelHasDate && condition.contains("雨")) {
             text.append("，出门记得带伞，鞋子尽量避开翻毛皮");
         }
         text.append("。\n\n");
@@ -113,33 +133,32 @@ public class OfflineReplyClient implements LlmClient {
         streamText(text.toString(), sink);
 
         int score = Math.min(94, 78 + picked.size() * 3 + (reborn.isPresent() ? 2 : 0));
-        String reason = occasion + "场景下，" + temperature + "℃ 的" + condition
-                + "天气里兼顾了得体与舒适" + (picked.size() >= 4 ? "，层次完整。" : "。");
+        String reason = occasion + "场景下兼顾舒适和协调" +
+                (picked.size() >= 4 ? "，搭配层次更完整。" : "。");
         String name = picked.get(0).path("name").asText() + "为主角";
-        String args = "{\"name\":\"" + escape(name) + "\",\"itemIds\":" + ids
-                + ",\"score\":" + score + ",\"reason\":\"" + escape(reason)
-                + "\",\"occasion\":\"" + escape(occasion) + "\"}";
+        String args = json(Map.of("name", name, "itemIds", ids, "score", score, "reason", reason, "occasion", occasion));
         sink.toolCall(new LlmToolCall("call_recommend", "recommend_outfit", args));
     }
 
     /**
      * 通勤优先上下装，约会优先连衣裙；温度低于 18℃ 才加外套。
      */
-    private List<JsonNode> pickOutfit(List<JsonNode> items, String occasion, int temperature) {
+    private List<JsonNode> pickOutfit(List<JsonNode> items, String occasion, int temperature, boolean forbidDress) {
         List<JsonNode> picked = new ArrayList<>();
         boolean dateStyle = "约会".equals(occasion) || "聚会".equals(occasion);
-        boolean dressFirst = dateStyle && items.stream().anyMatch(item -> "DRESS".equals(item.path("category").asText()));
-
-        if (dressFirst) {
-            pick(items, "DRESS").ifPresent(picked::add);
+        var top = pick(items, "TOP");
+        var bottom = items.stream().filter(item -> "BOTTOM".equals(item.path("category").asText()))
+                .filter(item -> !forbidDress || !(item.path("name").asText().contains("裙")
+                        || item.path("subCategory").asText().contains("裙")))
+                .findFirst();
+        var dress = forbidDress ? Optional.<JsonNode>empty() : pick(items, "DRESS");
+        if (dress.isPresent() && (dateStyle || top.isEmpty() || bottom.isEmpty())) {
+            picked.add(dress.get());
+        } else if (top.isPresent() && bottom.isPresent()) {
+            picked.add(top.get());
+            picked.add(bottom.get());
         } else {
-            pick(items, "TOP").ifPresent(picked::add);
-            Optional<JsonNode> bottom = pick(items, "BOTTOM");
-            if (bottom.isPresent()) {
-                picked.add(bottom.get());
-            } else {
-                pick(items, "DRESS").ifPresent(picked::add);
-            }
+            return List.of();
         }
         if (temperature < 18) {
             pick(items, "OUTER").ifPresent(picked::add);
@@ -190,7 +209,7 @@ public class OfflineReplyClient implements LlmClient {
     private Optional<JsonNode> pick(List<JsonNode> items, String category) {
         return items.stream()
                 .filter(item -> category.equals(item.path("category").asText()))
-                .min(Comparator.comparingInt(item -> item.path("wearCount").asInt(0)));
+                .findFirst();
     }
 
     private void streamText(String text, LlmSink sink) {
@@ -224,7 +243,11 @@ public class OfflineReplyClient implements LlmClient {
         return CITIES.stream().filter(text::contains).findFirst().orElse("上海");
     }
 
-    private String escape(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    private String json(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+            throw new LlmException("本地搭配暂时无法生成", error);
+        }
     }
 }

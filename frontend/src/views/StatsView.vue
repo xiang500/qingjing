@@ -166,7 +166,7 @@ const overviewCards = computed(() => {
     { label: '社区分享', value: o.postCount, unit: '条', hint: '自己发布的搭配' },
     { label: '互动次数', value: o.interactions, unit: '次', hint: '帖子获赞 + 评论' },
     { label: '推荐曝光', value: o.recommendShown, unit: '次', hint: 'AI 给出的搭配建议' },
-    { label: '推荐采纳', value: o.recommendAdopted, unit: '次', hint: '试穿或保存了推荐' },
+    { label: '推荐采纳', value: o.recommendAdopted, unit: '次', hint: '按推荐去重，含历史采纳' },
     { label: '推荐采纳率', value: `${o.adoptRate}%`, unit: '', hint: '采纳 / 曝光' },
   ]
 })
@@ -707,7 +707,7 @@ function initCharts() {
 }
 
 async function load() {
-  // 未登录不拉数据：后端会用缺省演示账号兜底，退出登录后会看到别人的看板
+  // 未登录时避免请求私人看板。
   if (!auth.isLoggedIn) {
     data.value = null
     error.value = ''
@@ -836,7 +836,9 @@ onBeforeUnmount(() => {
             v-for="group in [
               { label: '衣橱资产', hint: '规模与价值', cards: overviewCards.slice(0, 4), note: '' },
               { label: '使用与互动', hint: 'AI · 社区 · 互动', cards: overviewCards.slice(4, 7), note: '互动 = 帖子获赞 + 评论，随发帖实时累计' },
-              { label: '推荐效果', hint: '曝光与采纳', cards: overviewCards.slice(7), note: '采纳率 = 推荐采纳 ÷ 推荐曝光' },
+              { label: '推荐效果', hint: '曝光与采纳', cards: overviewCards.slice(7),
+                note: data.overview.recommendTried == null ? '采纳率 = 推荐采纳 ÷ 推荐曝光' :
+                  `查看整套 ${data.overview.recommendViewed} · 已关联款试穿 ${data.overview.recommendTried} · 保存套装 ${data.overview.recommendSaved}。各项按推荐去重，历史试穿只计入总采纳。` },
             ]"
             :key="group.label"
             class="flex flex-col gap-[var(--space-3)]"

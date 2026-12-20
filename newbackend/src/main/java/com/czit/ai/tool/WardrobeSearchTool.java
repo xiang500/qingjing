@@ -33,7 +33,7 @@ public class WardrobeSearchTool implements AgentTool {
 
     @Override
     public String description() {
-        return "在当前用户的数字衣橱中检索单品，可按分类、季节、关键词、风格标签过滤。返回结果按穿着次数升序（优先推荐久未穿着的单品）。";
+        return "在当前用户的数字衣橱中检索单品，可按分类、季节、关键词、风格标签过滤。优先返回最近穿着时间较早或从未穿着的单品。";
     }
 
     @Override
@@ -49,13 +49,18 @@ public class WardrobeSearchTool implements AgentTool {
                 "description", "适穿季节"));
         properties.put("keyword", Map.of("type", "string", "description", "名称、品牌或颜色关键词"));
         properties.put("tag", Map.of("type", "string", "description", "风格标签，例如 通勤、约会、法式"));
+        properties.put("balanceCategories", Map.of("type", "boolean", "description", "搭配任务按品类均衡取样"));
         properties.put("limit", Map.of("type", "integer", "description", "返回条数，默认 8，最多 12"));
         return Map.of("type", "object", "properties", properties, "required", List.of());
     }
 
     @Override
     public Object execute(Map<String, Object> arguments) {
-        long userId = UserContext.requireUserId();
+        return executeForUser(UserContext.requireUserId(), arguments);
+    }
+
+    @Override
+    public Object executeForUser(long userId, Map<String, Object> arguments) {
         LambdaQueryWrapper<Clothing> wrapper = new LambdaQueryWrapper<Clothing>()
                 .eq(Clothing::getUserId, userId);
 
@@ -83,8 +88,10 @@ public class WardrobeSearchTool implements AgentTool {
 
         List<Clothing> found = clothingMapper.selectList(wrapper);
         List<Clothing> ordered = new ArrayList<>(found);
-        ordered.sort(Comparator.comparingInt((Clothing item) -> item.getWearCount() == null ? 0 : item.getWearCount())
+        ordered.sort(Comparator.comparing(Clothing::getLastWornAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparingInt(item -> item.getWearCount() == null ? 0 : item.getWearCount())
                 .thenComparing(Clothing::getId));
+        if (Boolean.TRUE.equals(arguments.get("balanceCategories"))) ordered = balance(ordered);
 
         List<Map<String, Object>> items = ordered.stream().limit(limit).map(item -> {
             Map<String, Object> row = new LinkedHashMap<>();
@@ -97,9 +104,8 @@ public class WardrobeSearchTool implements AgentTool {
             row.put("season", JsonUtils.splitCsv(item.getSeason()));
             row.put("styleTags", JsonUtils.parseStringList(item.getStyleTags()));
             row.put("wearCount", item.getWearCount());
-            row.put("lastWornAt", item.getLastWornAt());
+            row.put("lastWornAt", item.getLastWornAt() == null ? null : item.getLastWornAt().toString());
             row.put("favorite", item.getFavorite());
-            row.put("imageUrl", item.getImageUrl());
             return row;
         }).toList();
 
@@ -108,6 +114,24 @@ public class WardrobeSearchTool implements AgentTool {
         result.put("returned", items.size());
         result.put("items", items);
         return result;
+    }
+
+    private static List<Clothing> balance(List<Clothing> items) {
+        Map<String, java.util.ArrayDeque<Clothing>> groups = new LinkedHashMap<>();
+        for (String category : List.of("TOP", "BOTTOM", "DRESS", "OUTER", "SHOES", "BAG", "ACCESSORY")) {
+            groups.put(category, new java.util.ArrayDeque<>());
+        }
+        for (Clothing item : items) {
+            groups.computeIfAbsent(item.getCategory(), key -> new java.util.ArrayDeque<>()).add(item);
+        }
+        List<Clothing> ordered = new ArrayList<>(Math.min(12, items.size()));
+        while (ordered.size() < Math.min(12, items.size())) {
+            for (var group : groups.values()) {
+                if (!group.isEmpty()) ordered.add(group.remove());
+                if (ordered.size() >= 12) break;
+            }
+        }
+        return ordered;
     }
 
     private String text(Object value) {

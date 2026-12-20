@@ -42,7 +42,11 @@ public class WardrobeStatsTool implements AgentTool {
 
     @Override
     public Object execute(Map<String, Object> arguments) {
-        long userId = UserContext.requireUserId();
+        return executeForUser(UserContext.requireUserId(), arguments);
+    }
+
+    @Override
+    public Object executeForUser(long userId, Map<String, Object> arguments) {
         List<Clothing> all = clothingMapper.selectList(new LambdaQueryWrapper<Clothing>()
                 .eq(Clothing::getUserId, userId));
 
@@ -72,6 +76,7 @@ public class WardrobeStatsTool implements AgentTool {
         result.put("unwornNames", all.stream()
                 .filter(item -> item.getWearCount() == null || item.getWearCount() == 0)
                 .map(Clothing::getName)
+                .limit(12)
                 .toList());
         return result;
     }

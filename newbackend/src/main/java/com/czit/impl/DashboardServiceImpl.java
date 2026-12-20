@@ -191,7 +191,8 @@ public class DashboardServiceImpl implements DashboardService {
                 adoption.shown(),
                 adoption.adopted(),
                 adoption.rate(),
-                totalValue.setScale(2, RoundingMode.HALF_UP));
+                totalValue.setScale(2, RoundingMode.HALF_UP),
+                adoption.viewed(), adoption.tried(), adoption.saved());
 
         // ===== CPW（单次穿着成本）：单品 CPW = price / max(wearCount, 1) =====
         List<DashboardVO.CpwItem> cpwCandidates = new ArrayList<>();

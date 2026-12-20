@@ -1,214 +1,197 @@
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { fetchAiStatus, fetchChatMessages, fetchChatSessions, renameChatSession, streamChat } from '@/api/ai'
+import { cancelChatTurn, fetchAiStatus, fetchChatMessages, fetchChatSessions, renameChatSession, streamChat } from '@/api/ai'
 import type { ChatMessage, ChatSession, ThinkingStep } from '@/types/ai'
 
-/** 本地是否持有登录态 */
-function hasSession(): boolean {
+function token(): string | null {
   try {
-    return Boolean(window.localStorage.getItem('qj.token'))
+    return window.localStorage.getItem('qj.token')
   } catch {
-    return false
+    return null
   }
 }
 
-/**
- * AI 顾问状态机：消息流、思考步骤、会话切换与中断。
- * 流式增量直接写进最后一条 assistant 消息，避免整表替换造成的重渲染。
- */
+function randomId(): string | undefined {
+  if (!globalThis.crypto?.getRandomValues) return undefined
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
 export const useAssistantStore = defineStore('assistant', () => {
   const messages = ref<ChatMessage[]>([])
   const sessions = ref<ChatSession[]>([])
-  const sessionId = ref<number | undefined>(undefined)
+  const sessionId = ref<number | undefined>()
   const steps = ref<ThinkingStep[]>([])
   const provider = ref('')
   const sending = ref(false)
+  const loadingHistory = ref(false)
   const error = ref('')
-
-  let controller: AbortController | null = null
-  let sequence = 0
+  let active: { cancel: AbortController, message: ChatMessage, requestId?: string, authorization: string | null } | null = null
+  let messageSequence = 0
+  let historySequence = 0
+  let sessionsSequence = 0
+  let statusSequence = 0
+  let accountGeneration = 0
 
   const hasMessages = computed(() => messages.value.length > 0)
-
   const lastUserMessage = computed(() => {
     for (let i = messages.value.length - 1; i >= 0; i--) {
-      if (messages.value[i].role === 'user') {
-        return messages.value[i].content
-      }
+      if (messages.value[i].role === 'user') return messages.value[i].content
     }
     return ''
   })
 
   async function loadStatus() {
-    if (!hasSession()) {
-      return
-    }
+    const auth = token()
+    if (!auth) return
+    const seq = ++statusSequence
     try {
       const status = await fetchAiStatus()
-      provider.value = status.provider
-    } catch {
-      // 状态接口失败时保持空白，meta 事件仍会在对话时补齐
-    }
+      if (seq === statusSequence && token() === auth && !active) provider.value = status.provider
+    } catch { /* The next response also announces its provider. */ }
   }
 
   async function loadSessions() {
-    if (!hasSession()) {
+    const auth = token()
+    const seq = ++sessionsSequence
+    if (!auth) {
       sessions.value = []
       return
     }
     try {
-      sessions.value = await fetchChatSessions()
-    } catch {
-      // 会话列表失败不影响主对话
-    }
+      const list = await fetchChatSessions()
+      if (seq === sessionsSequence && token() === auth) sessions.value = list
+    } catch { /* Keep the current list if refreshing fails. */ }
   }
 
   async function openSession(id: number) {
-    stop()
+    stop(false)
+    const seq = ++historySequence
     sessionId.value = id
+    loadingHistory.value = true
+    messages.value = []
     steps.value = []
     error.value = ''
     try {
-      messages.value = await fetchChatMessages(id)
+      const history = await fetchChatMessages(id)
+      if (historySequence === seq) messages.value = history
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '历史消息加载失败'
+      if (historySequence === seq) error.value = err instanceof Error ? err.message : '历史消息加载失败'
+    } finally {
+      if (historySequence === seq) loadingHistory.value = false
     }
   }
 
   function newSession() {
-    stop()
+    stop(false)
+    historySequence++
+    loadingHistory.value = false
     sessionId.value = undefined
     messages.value = []
     steps.value = []
     error.value = ''
   }
 
-  async function send(text: string) {
+  async function send(text: string, offline = false) {
     const question = text.trim()
-    if (!question || sending.value) {
-      return
-    }
-
+    if (!question || sending.value || loadingHistory.value) return
     error.value = ''
     steps.value = []
-    provider.value = ''
+    statusSequence++
 
-    const userMessage: ChatMessage = { id: `u-${++sequence}`, role: 'user', content: question }
-    const assistantMessage: ChatMessage = {
-      id: `a-${++sequence}`,
-      role: 'assistant',
-      content: '',
-      streaming: true,
-    }
+    const userMessage: ChatMessage = { id: `u-${++messageSequence}`, role: 'user', content: question }
+    const assistantMessage = reactive<ChatMessage>({
+      id: `a-${++messageSequence}`, role: 'assistant', content: '', streaming: true,
+    })
     messages.value.push(userMessage, assistantMessage)
-
+    const turn = { cancel: new AbortController(), message: assistantMessage,
+      requestId: globalThis.crypto?.randomUUID?.() ?? randomId(), authorization: token() }
+    active = turn
     sending.value = true
-    controller = new AbortController()
+    const current = () => active === turn
+
+    function showError(message: string) {
+      if (!current()) return
+      error.value = message
+      assistantMessage.streaming = false
+      if (!assistantMessage.content) assistantMessage.content = '这次没能完成回答。你可以重试。'
+    }
 
     try {
       await streamChat(
-        { message: question, sessionId: sessionId.value, scene: 'WARDROBE' },
+        { message: question, sessionId: sessionId.value, scene: 'WARDROBE', requestId: turn.requestId, ...(offline && { offline: true }) },
         {
           onMeta: (meta) => {
+            if (!current()) return
             sessionId.value = meta.sessionId
             provider.value = meta.provider
           },
           onStatus: (step) => {
-            if (!steps.value.some((item) => item.phase === step.phase)) {
-              steps.value.push(step)
-            }
+            if (current() && !steps.value.some(item => item.phase === step.phase)) steps.value.push(step)
           },
           onDelta: (delta) => {
-            assistantMessage.content += delta
+            if (current()) assistantMessage.content += delta
           },
           onRecommendation: (recommendation) => {
-            assistantMessage.recommendation = recommendation
+            if (current()) assistantMessage.recommendation = recommendation
           },
-          onError: (message) => {
-            error.value = message
-            assistantMessage.streaming = false
-            if (!assistantMessage.content) {
-              assistantMessage.content = '这次没能生成建议，换个问法再试试？'
-            }
-          },
+          onError: showError,
           onDone: () => {
+            if (!current()) return
             assistantMessage.streaming = false
             void loadSessions()
           },
         },
-        controller.signal,
+        turn.cancel.signal,
       )
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        assistantMessage.content += '\n\n（已停止生成）'
-      } else {
-        error.value = err instanceof Error ? err.message : '生成失败，请稍后重试'
-        if (!assistantMessage.content) {
-          assistantMessage.content = '连接中断了，请确认后端服务在 8080 端口运行。'
-        }
-      }
+      if (!turn.cancel.signal.aborted) showError(err instanceof Error ? err.message : '生成失败，请稍后重试')
     } finally {
-      assistantMessage.streaming = false
-      sending.value = false
-      controller = null
+      if (current()) {
+        assistantMessage.streaming = false
+        active = null
+        sending.value = false
+      }
     }
   }
 
-  function stop() {
-    controller?.abort()
-    controller = null
+  function stop(showNotice = true) {
+    const turn = active
+    if (!turn) return
+    active = null
     sending.value = false
+    turn.message.streaming = false
+    if (showNotice) turn.message.content += (turn.message.content ? '\n\n' : '') + '（已停止生成）'
+    turn.cancel.abort()
+    if (turn.requestId) void cancelChatTurn(turn.requestId, turn.authorization).catch(() => {})
   }
 
-  /** 重试上一条用户消息（出错时使用） */
-  async function retry() {
-    const question = lastUserMessage.value
-    if (!question || sending.value) {
-      return
-    }
-    await send(question)
+  async function retry(offline = false) {
+    if (lastUserMessage.value && !sending.value) await send(lastUserMessage.value, offline)
   }
 
-  /** 重命名会话，成功后同步侧栏标题 */
   async function renameSession(id: number, title: string) {
+    const generation = accountGeneration
     await renameChatSession(id, title)
-    const target = sessions.value.find((session) => session.id === id)
-    if (target) {
-      target.title = title
-    }
+    if (generation !== accountGeneration) return
+    const session = sessions.value.find(item => item.id === id)
+    if (session) session.title = title
   }
 
-  /** 清空会话与消息（退出登录 / 切换账号时调用） */
   function reset() {
-    controller?.abort()
-    controller = null
-    messages.value = []
+    newSession()
+    accountGeneration++
+    sessionsSequence++
+    statusSequence++
     sessions.value = []
-    sessionId.value = undefined
-    steps.value = []
     provider.value = ''
-    sending.value = false
-    error.value = ''
   }
 
   return {
-    messages,
-    sessions,
-    sessionId,
-    steps,
-    provider,
-    sending,
-    error,
-    hasMessages,
-    lastUserMessage,
-    loadStatus,
-    loadSessions,
-    openSession,
-    newSession,
-    send,
-    stop,
-    retry,
-    renameSession,
-    reset,
+    messages, sessions, sessionId, steps, provider, sending, loadingHistory, error, hasMessages, lastUserMessage,
+    loadStatus, loadSessions, openSession, newSession, send, stop, retry, renameSession, reset,
   }
 })

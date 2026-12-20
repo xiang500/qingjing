@@ -38,7 +38,10 @@ public record DashboardVO(
             long recommendShown,
             long recommendAdopted,
             double adoptRate,
-            BigDecimal totalValue
+            BigDecimal totalValue,
+            long recommendViewed,
+            long recommendTried,
+            long recommendSaved
     ) {
     }
 

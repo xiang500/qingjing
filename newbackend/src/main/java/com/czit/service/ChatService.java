@@ -21,6 +21,11 @@ public interface ChatService {
 
     Long append(long sessionId, String role, String content, String toolCalls, String recommendation);
 
+    record CompletedTurn(long messageId, Map<String, Object> recommendation) { }
+
+    CompletedTurn finishTurn(long userId, long sessionId, String content, List<String> tools,
+                             Map<String, Object> recommendation);
+
     List<ChatSession> sessions(long userId);
 
     List<Map<String, Object>> messages(long sessionId, long userId);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import { useAssistantStore } from '@/stores/assistant'
@@ -11,7 +11,7 @@ import type { ChatSession } from '@/types/ai'
 
 const store = useAssistantStore()
 const auth = useAuthStore()
-const { messages, sessions, steps, provider, sending, error, hasMessages } = storeToRefs(store)
+const { messages, sessions, steps, provider, sending, loadingHistory, error, hasMessages } = storeToRefs(store)
 const theme = useThemeStore()
 const route = useRoute()
 
@@ -41,12 +41,12 @@ async function scrollToBottom() {
   await nextTick()
   const element = scroller.value
   if (element) {
-    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    element.scrollTo({ top: element.scrollHeight, behavior: sending.value ? 'auto' : 'smooth' })
   }
 }
 
 watch(
-  () => [messages.value.length, messages.value.at(-1)?.content.length ?? 0],
+  () => [messages.value.length, messages.value.at(-1)?.content.length ?? 0, messages.value.at(-1)?.recommendation],
   () => {
     void scrollToBottom()
   },
@@ -54,7 +54,7 @@ watch(
 
 async function submit(text?: string) {
   const content = (text ?? draft.value).trim()
-  if (!content || sending.value) {
+  if (!content || sending.value || loadingHistory.value) {
     return
   }
   if (!auth.isLoggedIn) {
@@ -70,7 +70,7 @@ function useSuggestion(text: string) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
     void submit()
   }
@@ -100,13 +100,16 @@ async function renameSession(session: ChatSession) {
   }
 }
 
-function retry() {
-  void store.retry()
+function retry(offline = false) {
+  void store.retry(offline)
 }
+
+onBeforeUnmount(() => store.stop())
 
 onMounted(async () => {
   void store.loadStatus()
   await store.loadSessions()
+  if (route.name !== 'assistant') return
   const presetSession = route.query.session
   if (typeof presetSession === 'string' && Number(presetSession) > 0) {
     await store.openSession(Number(presetSession))
@@ -145,7 +148,7 @@ onMounted(async () => {
                 ? 'border-gold-300/35 bg-gold-300/10 text-gold-200'
                 : 'border-ink-700/60 text-mist-400'
             "
-            :title="isOffline() ? '未配置大模型 Key，正在使用本地策略引擎' : provider"
+            :title="provider"
           >
             <span
               class="size-1.5 shrink-0 rounded-full"
@@ -357,9 +360,12 @@ onMounted(async () => {
                 <button
                   type="button"
                   class="shrink-0 text-gold-300 transition-colors duration-200 hover:text-gold-200"
-                  @click="retry"
+                  @click="retry()"
                 >
                   重试上一条
+                </button>
+                <button v-if="!isOffline()" type="button" class="shrink-0 text-gold-300 hover:text-gold-200" @click="retry(true)">
+                  用本地策略重试
                 </button>
               </div>
             </div>
@@ -386,7 +392,7 @@ onMounted(async () => {
               <button
                 type="button"
                 class="btn-primary"
-                :disabled="sending || !draft.trim()"
+                :disabled="sending || loadingHistory || !draft.trim()"
                 @click="submit()"
               >
                 <span>{{ sending ? '生成中' : '发送' }}</span>

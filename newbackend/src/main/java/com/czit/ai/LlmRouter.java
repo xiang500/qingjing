@@ -2,36 +2,36 @@ package com.czit.ai;
 
 import org.springframework.stereotype.Component;
 
-/**
- * 通道选择：配置了 API Key 就用真实大模型，否则用本地策略引擎。
- * 两条路径共享同一套 Agent 编排与工具，行为可对比。
- */
+/** Chooses the configured Spring AI model or the local demonstration engine. */
 @Component
 public class LlmRouter {
-
     private final AiProperties properties;
-    private final OpenAiCompatibleClient remoteClient;
+    private final LlmClient remoteClient;
     private final OfflineReplyClient offlineClient;
 
-    public LlmRouter(AiProperties properties,
-                     OpenAiCompatibleClient remoteClient,
-                     OfflineReplyClient offlineClient) {
+    public LlmRouter(AiProperties properties, OfflineReplyClient offlineClient) {
         this.properties = properties;
-        this.remoteClient = remoteClient;
         this.offlineClient = offlineClient;
+        this.remoteClient = properties.hasApiKey() ? new SpringAiDeepSeekClient(properties) : null;
     }
 
     public LlmClient active() {
-        return properties.hasApiKey() ? remoteClient : offlineClient;
+        return remoteClient == null ? offlineClient : remoteClient;
+    }
+
+    public OfflineReplyClient offline() {
+        return offlineClient;
     }
 
     public boolean isRemote() {
-        return properties.hasApiKey();
+        return remoteClient != null;
     }
 
     public String describe() {
-        return isRemote()
-                ? "DeepSeek · " + properties.getModel()
-                : "本地策略引擎（未配置 DEEPSEEK_API_KEY）";
+        return isRemote() ? "Spring AI · " + properties.getModel() : offlineDescription();
+    }
+
+    public String offlineDescription() {
+        return "本地搭配策略";
     }
 }

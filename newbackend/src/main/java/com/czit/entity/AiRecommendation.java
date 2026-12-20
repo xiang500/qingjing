@@ -8,8 +8,8 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.LocalDateTime;
 
 /**
- * AI 推荐曝光与采纳记录：status 取 SHOWN / TRY_ON / SAVE。
- * 看板的「推荐采纳率」= 非 SHOWN 的记录数 / 总记录数。
+ * SHOWN 为仅曝光。VIEW、CAM、SAVE 按顺序组合，一次推荐最多计一次采纳。
+ * 历史 TRY_ON 保留原统计口径，不纳入新相机试穿次数。
  */
 @TableName("ai_recommendation")
 public class AiRecommendation {

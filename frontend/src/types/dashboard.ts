@@ -11,6 +11,9 @@ export interface DashboardOverview {
   interactions: number
   recommendShown: number
   recommendAdopted: number
+  recommendViewed?: number
+  recommendTried?: number
+  recommendSaved?: number
   adoptRate: number
   totalValue: number
 }

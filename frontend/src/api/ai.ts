@@ -1,12 +1,9 @@
-import type { ChatMessage, ChatSession, StreamHandlers } from '@/types/ai'
+import { readEventStream } from '@/utils/sse'
+import type { ChatMessage, ChatMeta, ChatSession, Recommendation, StreamHandlers } from '@/types/ai'
 
-/** 与 http.ts 保持一致的演示用户身份头 */
 function userIdHeader(): Record<string, string> {
   const token = localStorage.getItem('qj.token')
-  if (token) {
-    return { Authorization: `Bearer ${token}` }
-  }
-  return { 'X-User-Id': localStorage.getItem('qj.userId') ?? '1' }
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 export async function fetchChatSessions(): Promise<ChatSession[]> {
@@ -31,7 +28,9 @@ export async function fetchChatMessages(sessionId: number): Promise<ChatMessage[
 }
 
 export async function removeChatSession(sessionId: number): Promise<void> {
-  await fetch(`/api/ai/sessions/${sessionId}`, { method: 'DELETE', headers: userIdHeader() })
+  const response = await fetch(`/api/ai/sessions/${sessionId}`, { method: 'DELETE', headers: userIdHeader() })
+  const body = await response.json()
+  if (!response.ok || body.code !== 0) throw new Error(body.msg ?? body.message ?? '删除会话失败')
 }
 
 export interface AiStatus {
@@ -50,12 +49,12 @@ export async function fetchAiStatus(): Promise<AiStatus> {
   return body.data as AiStatus
 }
 
-/** 采纳 AI 推荐：TRY_ON（去试衣镜）/ SAVE（保存套装），用于统计采纳率 */
-export async function adoptRecommendation(id: number, action: 'TRY_ON' | 'SAVE'): Promise<void> {
+/** 查看造型板与实际试穿分开统计，保存不覆盖之前的试穿。 */
+export async function adoptRecommendation(id: number, action: 'TRY_ON' | 'SAVE' | 'VIEW', clothingId?: number): Promise<void> {
   const response = await fetch(`/api/recommendations/${id}/adopt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...userIdHeader() },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, clothingId }),
   })
   const body = await response.json()
   if (body.code !== 0) {
@@ -80,6 +79,15 @@ export interface StreamChatPayload {
   message: string
   sessionId?: number
   scene?: string
+  offline?: boolean
+  requestId?: string
+}
+
+export async function cancelChatTurn(id: string, authorization: string | null): Promise<void> {
+  if (!authorization) return
+  await fetch("/api/ai/requests/" + id, {
+    method: "DELETE", headers: { Authorization: "Bearer " + authorization }, keepalive: true,
+  })
 }
 
 /**
@@ -98,74 +106,54 @@ export async function streamChat(
     signal,
   })
 
-  if (!response.ok || !response.body) {
-    throw new Error(`AI 服务返回 ${response.status}`)
+  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
+    let detail = ''
+    if (response.headers.get('content-type')?.includes('json')) {
+      const error = await response.json().catch(() => undefined)
+      detail = error?.msg ?? error?.message ?? ''
+    }
+    throw new Error(detail || `AI 服务返回 ${response.status}，请稍后重试`)
   }
 
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-
-  const dispatch = (block: string) => {
-    let event = 'message'
-    const dataLines: string[] = []
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event:')) {
-        event = line.slice(6).trim()
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trim())
-      }
-    }
-    if (dataLines.length === 0) {
-      return
-    }
-    let data: unknown
+  await readEventStream(response.body, (event, raw) => {
+    if (!['meta', 'status', 'delta', 'recommendation', 'done', 'error'].includes(event)) return false
+    let value: Record<string, unknown>
     try {
-      data = JSON.parse(dataLines.join('\n'))
+      value = JSON.parse(raw) as Record<string, unknown>
+      if (!value || typeof value !== 'object') throw new Error()
     } catch {
-      return
+      throw new Error('AI 响应事件格式不正确，请重试')
     }
     switch (event) {
       case 'meta':
-        handlers.onMeta?.(data as never)
-        break
+        if (typeof value.sessionId !== 'number' || typeof value.provider !== 'string') break
+        handlers.onMeta?.(value as unknown as ChatMeta)
+        return false
       case 'status':
-        handlers.onStatus?.(data as never)
-        break
+        if (typeof value.phase !== 'string' || typeof value.text !== 'string') break
+        handlers.onStatus?.({ phase: value.phase, text: value.text })
+        return false
       case 'delta':
-        handlers.onDelta?.((data as { text: string }).text)
-        break
-      case 'recommendation':
-        handlers.onRecommendation?.((data as { recommendation: never }).recommendation)
-        break
-      case 'done':
-        handlers.onDone?.(data as never)
-        break
-      case 'error':
-        handlers.onError?.((data as { message: string }).message)
-        break
-      default:
-        break
-    }
-  }
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
-    }
-    buffer += decoder.decode(value, { stream: true })
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const block = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      if (block.trim()) {
-        dispatch(block)
+        if (typeof value.text !== 'string') break
+        handlers.onDelta?.(value.text)
+        return false
+      case 'recommendation': {
+        const recommendation = value.recommendation as Recommendation | undefined
+        if (!recommendation || !Array.isArray(recommendation.items)) break
+        if (recommendation.items.length) handlers.onRecommendation?.(recommendation)
+        return false
       }
-      boundary = buffer.indexOf('\n\n')
+      case 'done':
+        if (typeof value.sessionId !== 'number' || typeof value.messageId !== 'number' || !Array.isArray(value.tools)) break
+        handlers.onDone?.(value as unknown as Parameters<NonNullable<StreamHandlers['onDone']>>[0])
+        return true
+      case 'error': {
+        const message = typeof value.message === 'string' ? value.message : 'AI 生成失败，请重试'
+        if (!handlers.onError) throw new Error(message)
+        handlers.onError(message)
+        return true
+      }
     }
-  }
-  if (buffer.trim()) {
-    dispatch(buffer)
-  }
+    throw new Error('AI 响应缺少必要字段，请重试')
+  })
 }

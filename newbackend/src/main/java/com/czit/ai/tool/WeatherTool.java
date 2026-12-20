@@ -73,9 +73,10 @@ public class WeatherTool implements AgentTool {
     @Override
     public Object execute(Map<String, Object> arguments) {
         String city = String.valueOf(arguments.getOrDefault("city", "上海")).trim();
-        double[] coordinate = CITIES.getOrDefault(city, CITIES.get("上海"));
+        double[] coordinate = CITIES.get(city);
+        if (coordinate == null) return fallback(city);
         try {
-            String url = String.format(
+            String url = String.format(java.util.Locale.ROOT,
                     "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
                             + "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m"
                             + "&timezone=Asia%%2FShanghai",
@@ -88,6 +89,7 @@ public class WeatherTool implements AgentTool {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() == 200) {
                 JsonNode current = objectMapper.readTree(response.body()).path("current");
+                if (!current.path("temperature_2m").isNumber()) return fallback(city);
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("city", city);
                 result.put("temperature", current.path("temperature_2m").asInt(22));
@@ -99,6 +101,9 @@ public class WeatherTool implements AgentTool {
                 return result;
             }
             log.warn("天气接口返回 {}，使用季节回退数据", response.statusCode());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new com.czit.ai.LlmClient.LlmException("天气查询已停止", ex);
         } catch (Exception ex) {
             log.warn("天气接口不可用，使用季节回退数据: {}", ex.getMessage());
         }
@@ -116,6 +121,7 @@ public class WeatherTool implements AgentTool {
         result.put("wind", 12);
         result.put("condition", "多云");
         result.put("source", "offline-fallback");
+        result.put("estimate", true);
         result.put("tip", tipOf(temperature));
         return result;
     }

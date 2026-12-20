@@ -9,14 +9,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 推荐采纳接口：AI 推荐卡上的「试穿 / 保存套装」都会回调这里，
- * 用于计算看板里的推荐采纳率。
+ * 分别记录查看、试穿和保存。查看造型本身不计入采纳率。
  */
 @RestController
 @RequestMapping("/api/recommendations")
 public class RecommendationController {
 
-    public record AdoptRequest(String action) {
+    public record AdoptRequest(String action, Long clothingId) {
     }
 
     private final RecommendationService recommendationService;
@@ -27,7 +26,8 @@ public class RecommendationController {
 
     @PostMapping("/{id}/adopt")
     public Result adopt(@PathVariable long id, @RequestBody(required = false) AdoptRequest request) {
-        recommendationService.adopt(id, request == null ? null : request.action());
+        recommendationService.adopt(id, request == null ? null : request.action(),
+                request == null ? null : request.clothingId());
         return Result.ok();
     }
 }

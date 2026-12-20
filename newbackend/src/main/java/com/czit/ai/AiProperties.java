@@ -13,7 +13,7 @@ public class AiProperties {
     private String apiKey = "";
     /** 兼容 OpenAI Chat Completions 的 base url */
     private String baseUrl = "https://api.deepseek.com";
-    private String model = "deepseek-chat";
+    private String model = "deepseek-flash";
     private double temperature = 0.7;
     private int maxTokens = 900;
     private int timeoutSeconds = 60;

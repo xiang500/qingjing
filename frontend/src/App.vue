@@ -50,6 +50,11 @@ watch(
       return
     }
     if (token) {
+      if (previous) {
+        wardrobe.reset()
+        community.reset()
+        assistant.reset()
+      }
       await Promise.all([
         wardrobe.init(),
         community.load(1),

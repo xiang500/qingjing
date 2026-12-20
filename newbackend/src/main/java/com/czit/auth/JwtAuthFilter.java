@@ -14,8 +14,7 @@ import java.io.IOException;
 /**
  * 从 Authorization: Bearer 中解析用户，写入 UserContext。
  *
- * <p>没有携带 token 时不拦截，交由后续的 X-User-Id 兼容逻辑处理，
- * 保证阶段一、二的演示调用方式仍然可用。</p>
+ * 未建立身份的业务请求交由 MVC 拦截器处理。
  */
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -24,6 +23,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     public JwtAuthFilter(JwtService jwtService) {
         this.jwtService = jwtService;
+    }
+
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
     }
 
     @Override

@@ -1,15 +1,6 @@
 package com.czit.common;
 
-/**
- * 当前登录用户上下文。
- *
- * <p>阶段一以「演示用户模式」运行：请求头 X-User-Id 缺省时回落到 1 号演示账号。
- * 阶段二接入 JWT 过滤器后，只需把解析结果写入同一 ThreadLocal，
- * Service 层代码无需改动。</p>
- *
- * <p>角色（role）只来自 JWT 解析结果，用于管理端接口鉴权；
- * 通过 X-User-Id 兜底的身份没有角色，视为普通用户。</p>
- */
+/** 身份由已验证的 JWT 或显式启用的本机演示模式提供。 */
 public final class UserContext {
 
     /** 演示账号 ID，与 seed.sql 中的 demo 用户一致。 */
@@ -39,8 +30,7 @@ public final class UserContext {
     }
 
     public static Long get() {
-        Long userId = CURRENT_USER.get();
-        return userId == null ? DEMO_USER_ID : userId;
+        return CURRENT_USER.get();
     }
 
     /** 仅返回已显式设置的身份（JWT 解析结果），不做演示账号回落。 */

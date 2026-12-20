@@ -1,6 +1,7 @@
 package com.czit.config;
 
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.lang.NonNull;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -15,12 +16,17 @@ import java.nio.file.Paths;
  */
 @Configuration
 public class WebMvcConfig implements WebMvcConfigurer {
+    private final boolean demoEnabled;
+
+    public WebMvcConfig(@Value("${qingjing.auth.local-demo-enabled:false}") boolean demoEnabled) {
+        this.demoEnabled = demoEnabled;
+    }
 
     @Override
     public void addInterceptors(@NonNull InterceptorRegistry registry) {
-        registry.addInterceptor(new UserContextInterceptor())
+        registry.addInterceptor(new UserContextInterceptor(demoEnabled))
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/health");
+                .excludePathPatterns("/api/health", "/api/meta/categories", "/api/auth/login", "/api/auth/register");
     }
 
     @Override

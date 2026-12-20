@@ -24,16 +24,9 @@ const client = axios.create({
   timeout: 15_000,
 })
 
-// 阶段一：演示用户身份由请求头携带；阶段二登录后换成 Authorization: Bearer <jwt>
 client.interceptors.request.use((config) => {
   const token = localStorage.getItem('qj.token')
-  if (token) {
-    // 登录后优先使用 JWT；阶段一、二的 X-User-Id 仅在没有 token 时作为演示回退
-    config.headers.set('Authorization', `Bearer ${token}`)
-  } else {
-    const userId = localStorage.getItem('qj.userId') ?? '1'
-    config.headers.set('X-User-Id', userId)
-  }
+  if (token) config.headers.set('Authorization', `Bearer ${token}`)
   return config
 })
 

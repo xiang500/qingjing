@@ -1,48 +1,44 @@
 package com.czit.config;
 
+import com.czit.common.BizException;
+import com.czit.common.ErrorCode;
 import com.czit.common.UserContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.lang.NonNull;
-import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
-/**
- * 解析用户身份。阶段一只认 X-User-Id；阶段二替换为 JWT 解析，
- * 保持 UserContext 这一出口不变。
- */
-public class UserContextInterceptor implements HandlerInterceptor {
+import java.util.Set;
 
-    private static final Logger log = LoggerFactory.getLogger(UserContextInterceptor.class);
-    private static final String HEADER = "X-User-Id";
+public final class UserContextInterceptor implements AsyncHandlerInterceptor {
+    private static final Set<String> LOCAL_ADDRESSES = Set.of(
+            "127.0.0.1", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1");
+    private final boolean demoEnabled;
 
-    @Override
-    public boolean preHandle(@NonNull HttpServletRequest request,
-                             @NonNull HttpServletResponse response,
-                             @NonNull Object handler) {
-        String raw = request.getHeader(HEADER);
-        // JWT 过滤器已经解析出身份时不再覆盖
-        if (UserContext.peek() != null) {
-            return true;
-        }
-        if (raw != null && !raw.isBlank()) {
-            try {
-                UserContext.set(Long.parseLong(raw.trim()));
-                return true;
-            } catch (NumberFormatException ex) {
-                log.warn("非法的 {} 请求头: {}", HEADER, raw);
-            }
-        }
-        UserContext.set(UserContext.DEMO_USER_ID);
-        return true;
+    public UserContextInterceptor(boolean demoEnabled) {
+        this.demoEnabled = demoEnabled;
     }
 
     @Override
-    public void afterCompletion(@NonNull HttpServletRequest request,
-                                @NonNull HttpServletResponse response,
-                                @NonNull Object handler,
-                                Exception ex) {
+    public boolean preHandle(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
+                             @NonNull Object handler) {
+        if ("OPTIONS".equals(request.getMethod()) || UserContext.peek() != null) return true;
+        if (demoEnabled && request.getHeader("Authorization") == null && LOCAL_ADDRESSES.contains(request.getRemoteAddr())) {
+            UserContext.set(UserContext.DEMO_USER_ID);
+            return true;
+        }
+        throw new BizException(ErrorCode.UNAUTHORIZED, "请先登录");
+    }
+
+    @Override
+    public void afterConcurrentHandlingStarted(@NonNull HttpServletRequest request,
+                                               @NonNull HttpServletResponse response, @NonNull Object handler) {
+        UserContext.clear();
+    }
+
+    @Override
+    public void afterCompletion(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
+                                @NonNull Object handler, Exception ex) {
         UserContext.clear();
     }
 }

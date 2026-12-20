@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { fetchClothingPage, fetchOutfits } from '@/api/clothing'
-import { streamChat } from '@/api/ai'
+import { fetchClothingByIds, fetchClothingPage, fetchOutfits } from '@/api/clothing'
+import { adoptRecommendation, streamChat } from '@/api/ai'
 import { createOutfit } from '@/api/outfit'
 import {
   CATEGORY_LABELS,
@@ -15,6 +15,7 @@ import StyleBoard from '@/components/styling/StyleBoard.vue'
 import { evaluatePalette } from '@/utils/palette'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
+import { pickRtvItem } from '@/rtv/binding'
 
 const route = useRoute()
 const theme = useThemeStore()
@@ -25,6 +26,10 @@ const outfits = ref<Outfit[]>([])
 const selected = reactive(new Map<CategoryCode, Clothing>())
 const loading = ref(true)
 const error = ref('')
+const selectionNotice = ref('')
+let loadSequence = 0
+let selectionSequence = 0
+let previewedRecommendation: number | undefined
 
 /** 上传件：直接作为一层贴到画板上 */
 const CUSTOM_TYPES = [
@@ -47,6 +52,9 @@ const reviewError = ref('')
 let reviewAbort: AbortController | null = null
 
 const currentOutfit = computed(() => [...selected.values()])
+const cameraItem = computed(() => pickRtvItem(currentOutfit.value, auth.user?.id))
+const cameraRecommendation = computed(() => cameraItem.value && parseIds(route.query.ids).includes(cameraItem.value.id)
+  ? route.query.recommendation : undefined)
 const aiOutfit = computed(() => outfits.value[0] ?? null)
 const wornCount = computed(() => currentOutfit.value.length + (customGarment.value ? 1 : 0))
 
@@ -222,40 +230,52 @@ function clearOutfit() {
   review.value = ''
 }
 
-function wearAiOutfit() {
-  const outfit = aiOutfit.value
-  if (!outfit) {
-    return
-  }
-  selected.clear()
-  customGarment.value = null
-  for (const id of outfit.itemIds) {
-    const item = items.value.find((candidate) => candidate.id === id)
-    if (item) {
-      selected.set(item.category, item)
-    }
-  }
-  review.value = ''
+async function wearAiOutfit() {
+  if (aiOutfit.value) await applyIds(aiOutfit.value.itemIds)
 }
 
-function applyIds(raw: unknown) {
-  const ids = String(raw ?? '')
-    .split(',')
-    .map((value) => Number(value.trim()))
-    .filter((value) => Number.isFinite(value) && value > 0)
-  if (!ids.length) {
-    return
-  }
-  selected.clear()
-  for (const id of ids) {
-    const item = items.value.find((candidate) => candidate.id === id)
-    if (item) {
+function parseIds(raw: unknown): number[] {
+  const values = Array.isArray(raw) ? raw : String(raw ?? '').split(',')
+  return Array.from(new Set(values.map(Number).filter(value => Number.isSafeInteger(value) && value > 0))).slice(0, 24)
+}
+
+async function applyIds(raw: unknown, recommendation?: unknown): Promise<void> {
+  const ids = parseIds(raw)
+  const token = auth.token
+  if (!ids.length || !token) return
+  const seq = ++selectionSequence
+  selectionNotice.value = ''
+  try {
+    const local = new Map(items.value.map(item => [item.id, item]))
+    const missing = ids.filter(id => !local.has(id))
+    if (missing.length) {
+      const found = await fetchClothingByIds(missing)
+      if (seq !== selectionSequence || token !== auth.token) return
+      for (const item of found) local.set(item.id, item)
+    }
+    selected.clear()
+    customGarment.value = null
+    review.value = ''
+    for (const id of ids) {
+      const item = local.get(id)
+      if (!item) continue
       if (item.category === 'DRESS') {
         selected.delete('TOP')
         selected.delete('BOTTOM')
+      } else if (item.category === 'TOP' || item.category === 'BOTTOM') {
+        selected.delete('DRESS')
       }
       selected.set(item.category, item)
     }
+    if (!selected.size) selectionNotice.value = '这套搭配的单品已不在你的衣橱。你可以在左侧选相近单品。'
+    else if (missing.some(id => !local.has(id))) selectionNotice.value = '部分单品已不在衣橱，画板已显示其余单品。'
+    const rec = Number(recommendation)
+    if (selected.size && ids.every(id => local.has(id)) && Number.isSafeInteger(rec) && rec > 0 && previewedRecommendation !== rec) {
+      previewedRecommendation = rec
+      void adoptRecommendation(rec, 'VIEW').catch(() => { previewedRecommendation = undefined })
+    }
+  } catch {
+    if (seq === selectionSequence && token === auth.token) selectionNotice.value = '套装暂时无法加载。可以刷新，或在左侧重新选配。'
   }
 }
 
@@ -359,8 +379,9 @@ function clearCustom() {
 // ---------------------------------------------------------------------------
 
 async function loadData() {
-  // 未登录不拉数据：后端会用缺省演示账号兜底，退出登录后会看到上一个账号的衣橱
-  if (!auth.isLoggedIn) {
+  const token = auth.token
+  const seq = ++loadSequence
+  if (!token) {
     clearBoard()
     loading.value = false
     return
@@ -372,28 +393,23 @@ async function loadData() {
       fetchClothingPage({ page: 1, size: 100 }),
       fetchOutfits(),
     ])
+    if (seq !== loadSequence || token !== auth.token) return
     items.value = page.records
     outfits.value = outfitList
-    if (outfitList.length) {
-      for (const id of outfitList[0].itemIds) {
-        const item = page.records.find((candidate) => candidate.id === id)
-        if (item) {
-          selected.set(item.category, item)
-        }
-      }
-    }
-    if (route.query.ids) {
-      applyIds(route.query.ids)
-    }
+    if (parseIds(route.query.ids).length) await applyIds(route.query.ids, route.query.recommendation)
+    else if (outfitList.length) await applyIds(outfitList[0].itemIds)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '衣橱数据加载失败'
+    if (seq === loadSequence) error.value = err instanceof Error ? err.message : '衣橱数据加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadSequence) loading.value = false
   }
 }
 
 /** 清空画板与本地加载的数据（退出登录 / 切换账号时调用） */
 function clearBoard() {
+  selectionSequence++
+  selectionNotice.value = ''
+  previewedRecommendation = undefined
   selected.clear()
   items.value = []
   outfits.value = []
@@ -409,16 +425,14 @@ function clearBoard() {
  * - 退出：清空画板，回到空板引导
  * - 登录：重新拉当前账号的衣橱与套装
  */
-watch(
-  () => auth.isLoggedIn,
-  async (loggedIn) => {
-    if (!loggedIn) {
-      clearBoard()
-      return
-    }
-    await loadData()
-  },
-)
+watch(() => auth.token, () => {
+  clearBoard()
+  reviewAbort?.abort()
+  void loadData()
+})
+watch(() => [route.query.ids, route.query.recommendation], () => {
+  if (route.path === '/mirror' && !loading.value) void applyIds(route.query.ids, route.query.recommendation)
+})
 
 onMounted(async () => {
   await loadData()
@@ -434,6 +448,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  selectionSequence++
+  loadSequence++
   reviewAbort?.abort()
 })
 </script>
@@ -470,12 +486,17 @@ onBeforeUnmount(() => {
           </svg>
           {{ saving ? '保存中…' : '保存这套' }}
         </button>
+        <RouterLink class="btn-ghost" :to="{ name: 'try-on', query: { item: cameraItem?.id, recommendation: cameraRecommendation } }">
+          {{ cameraItem ? '查看 RTV 款式' : 'RTV 真人试穿' }}
+        </RouterLink>
         <button type="button" class="btn-ghost" @click="clearOutfit">清空画板</button>
         <button type="button" class="btn-ghost" :disabled="!aiOutfit" @click="wearAiOutfit">
           一键穿上 AI 套装
         </button>
       </div>
     </section>
+
+    <p v-if="selectionNotice" class="glass px-4 py-3 text-sm text-mist-300" role="status">{{ selectionNotice }}</p>
 
     <div class="grid gap-5 lg:grid-cols-[22rem_minmax(0,1fr)] lg:items-start">
       <div class="order-1 space-y-4 lg:order-2">
@@ -500,7 +521,7 @@ onBeforeUnmount(() => {
           </div>
 
           <p class="mx-auto mt-3 w-full max-w-[42rem] px-1 text-[10px] leading-[1.85] text-mist-500">
-            不是假试衣：每件单品摊成一张平铺卡，按网格排进这张 4:5 的纸面上——像一本杂志的造型内页。
+            造型板展示整套搭配。上衣或外套关联自有 RTV 模型后，可在相机中试穿对应款式。
           </p>
         </section>
 

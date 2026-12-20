@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { SEASON_LABELS, type Clothing } from '@/types/clothing'
+import { canLinkRtv } from '@/rtv/binding'
 import { catalogImage, isPhotoImage } from '@/utils/image'
 
 const props = defineProps<{ item: Clothing }>()
@@ -81,7 +82,7 @@ const tileStyle = computed(() => ({
       </button>
 
       <div
-        class="absolute inset-x-2.5 bottom-2.5 flex translate-y-3 gap-1.5 opacity-0 transition duration-300 group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100"
+        class="absolute inset-x-2.5 bottom-2.5 flex flex-wrap gap-1.5 transition duration-300 sm:translate-y-3 sm:opacity-0 group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100"
       >
         <button
           type="button"
@@ -90,6 +91,11 @@ const tileStyle = computed(() => ({
         >
           今天穿了
         </button>
+        <RouterLink v-if="canLinkRtv(item)" :to="{ name: 'try-on', query: { item: item.id } }"
+          :aria-label="'在 RTV 中查看或关联' + item.name"
+          class="rounded-lg border border-white/25 bg-black/50 px-2 py-1.5 text-[11px] text-white">
+          RTV
+        </RouterLink>
         <button
           type="button"
           class="rounded-lg border border-white/25 bg-black/50 px-2.5 py-1.5 text-[11px] text-white/90 backdrop-blur transition-colors hover:border-white/50"

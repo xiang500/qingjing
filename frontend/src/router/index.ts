@@ -27,6 +27,12 @@ const router = createRouter({
       meta: { title: '搭配工作台' },
     },
     {
+      path: '/try-on',
+      name: 'try-on',
+      component: () => import('@/views/RtvView.vue'),
+      meta: { title: 'RTV 真人试穿' },
+    },
+    {
       path: '/community',
       name: 'community',
       component: () => import('@/views/CommunityView.vue'),

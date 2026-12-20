@@ -21,10 +21,7 @@ const store = useWardrobeStore()
 const theme = useThemeStore()
 const auth = useAuthStore()
 
-/**
- * 未登录时不做写操作：后端会用缺省演示账号兜底，
- * 放任写入会把数据记到别人账号上，也容易在切换账号后串数据。
- */
+/** 衣橱写操作需要当前登录账号。 */
 function guardLogin(): boolean {
   if (auth.isLoggedIn) {
     return false
@@ -208,6 +205,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page-stack">
+    <div class="flex justify-end">
+      <RouterLink class="chip" :to="{ name: 'try-on' }">RTV 真人试穿</RouterLink>
+    </div>
     <!-- ============ 区块一：季节宣言 · 首屏大动作 ============ -->
     <section v-reveal class="section-block">
       <header class="section-head">
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
                 :to="{ path: '/mirror', query: { ids: heroOutfit.itemIds.join(',') } }"
                 class="btn-ghost"
               >
-                试穿这套
+                查看整套造型
               </RouterLink>
             </div>
           </div>
@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
                 :to="{ path: '/mirror', query: { ids: heroOutfit.itemIds.join(',') } }"
                 class="btn-primary"
               >
-                在工作台试穿
+                在工作台搭配
               </RouterLink>
               <RouterLink
                 :to="{ path: '/assistant', query: { q: `参考「${heroOutfit.name}」，再帮我搭一套今天能穿的通勤搭配` } }"

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { pickRtvItem } from '@/rtv/binding'
+import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 import type { Recommendation } from '@/types/ai'
 import { downloadShareCard } from '@/utils/shareCard'
@@ -12,14 +15,13 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const auth = useAuthStore()
+const cameraItem = computed(() => pickRtvItem(props.recommendation.items, auth.user?.id))
 
 function tryOn() {
   const ids = props.recommendation.items.map((item) => item.id).join(',')
   const recommendationId = props.recommendation.recommendationId
-  if (recommendationId) {
-    void adoptRecommendation(recommendationId, 'TRY_ON').catch(() => {})
-  }
-  void router.push({ path: '/mirror', query: { ids } })
+  void router.push({ path: '/mirror', query: { ids, recommendation: recommendationId?.toString() } })
 }
 
 function share() {
@@ -133,8 +135,12 @@ const totalWears = () => props.recommendation.items.reduce((sum, item) => sum + 
 
       <div class="flex flex-wrap items-center gap-1.5 border-t border-ink-700/40 pt-2.5">
         <button type="button" class="btn-primary px-3.5 py-1.5 text-[11px]" @click="tryOn">
-          在工作台试穿
+          查看整套造型
         </button>
+        <RouterLink v-if="cameraItem" class="btn-ghost px-3 py-1.5 text-[11px]"
+          :to="{ name: 'try-on', query: { item: cameraItem.id, recommendation: recommendation.recommendationId } }">
+          查看 RTV 款式
+        </RouterLink>
         <button type="button" class="btn-ghost px-3 py-1.5 text-[11px]" @click="saveOutfit">
           保存套装
         </button>

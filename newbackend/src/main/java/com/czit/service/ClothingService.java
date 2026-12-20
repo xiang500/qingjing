@@ -22,6 +22,8 @@ public interface ClothingService {
 
     ClothingVO detail(long id);
 
+    List<ClothingVO> details(List<Long> ids);
+
     ClothingVO create(ClothingSaveRequest request);
 
     ClothingVO update(long id, ClothingSaveRequest request);

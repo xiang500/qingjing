@@ -9,14 +9,14 @@ const emit = defineEmits<{
   (event: 'like'): void
   (event: 'remove'): void
   (event: 'comments'): void
-  (event: 'tryOn', ids: number[]): void
+  (event: 'tryOn'): void
 }>()
 
 const cover = computed(() => props.post.images[0])
 const covers = computed(() => props.post.images.filter(Boolean))
 const collage = computed(() => covers.value.length >= 3)
 const initial = computed(() => props.post.authorName.slice(0, 1))
-const canTryOn = computed(() => props.post.itemIds.length > 0)
+const canTryOn = computed(() => props.post.itemIds.length > 0 || props.post.images.length > 0)
 
 /** 实拍照片铺满裁剪；透明底插画 / SVG 等比留白并保留原有内边距 */
 function imageClass(url: string | undefined, padClass: string): string {
@@ -186,10 +186,10 @@ const createdText = computed(() => {
         <button
           type="button"
           class="chip px-2.5 py-1 text-[10px] tracking-[0.04em]"
-          :class="canTryOn ? 'hover:border-gold-300/50' : 'opacity-70'"
-          @click="emit('tryOn', post.itemIds)"
+          v-if="canTryOn"
+          @click="emit('tryOn')"
         >
-          试穿此搭
+          {{ post.ownOutfit && post.itemIds.length ? '在工作台打开' : '查看造型' }}
           <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="m9 6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
           </svg>

@@ -7,6 +7,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
 import PostCard from '@/components/community/PostCard.vue'
 import PublishDialog from '@/components/community/PublishDialog.vue'
+import BaseModal from '@/components/BaseModal.vue'
 import CommentsDialog from '@/components/community/CommentsDialog.vue'
 import type { CommunityPost } from '@/types/community'
 
@@ -21,6 +22,7 @@ const publishOpen = ref(false)
 const prefill = ref<{ title?: string; content?: string; images?: string[] }>({})
 const commentPost = ref<CommunityPost | null>(null)
 const commentsOpen = ref(false)
+const preview = ref<CommunityPost | null>(null)
 const notice = ref('')
 let noticeTimer: number | undefined
 
@@ -41,8 +43,12 @@ function openPublish() {
   publishOpen.value = true
 }
 
-function tryOn(ids: number[]) {
-  void router.push({ path: '/mirror', query: { ids: ids.join(',') } })
+function showOutfit(post: CommunityPost) {
+  if (post.ownOutfit && post.itemIds.length) {
+    void router.push({ path: '/mirror', query: { ids: post.itemIds.join(',') } })
+  } else {
+    preview.value = post
+  }
 }
 
 async function remove(post: CommunityPost) {
@@ -94,7 +100,7 @@ onMounted(async () => {
             <span class="accent-text">把好搭配穿给更多人看</span>
           </h1>
           <p class="mt-5 max-w-[36rem] text-[13px] leading-[1.95] text-mist-400 sm:text-sm">
-            每一条分享都关联真实衣橱单品。看看别人在{{ theme.meta.light }}里怎么穿，把喜欢的套装一键还原到自己的搭配画板，或者把今天这一身发出来。
+            每一条分享都关联真实衣橱单品。看看别人在{{ theme.meta.light }}里怎么穿，查看他人的造型，或把自己的套装还原到工作台，或者把今天这一身发出来。
           </p>
         </div>
 
@@ -153,7 +159,7 @@ onMounted(async () => {
       </div>
 
       <p class="surface-sunken p-4 text-xs leading-relaxed text-mist-400">
-        发布时可以关联衣橱里的套装，其他人点「试穿此搭」就能在自己的画板上还原同一套。
+        发布时可以关联衣橱里的套装，其他人可以查看造型，再用自己的衣物搭配。
       </p>
     </section>
 
@@ -163,7 +169,7 @@ onMounted(async () => {
         <div class="min-w-0">
           <span class="eyebrow">Community Feed</span>
           <h2>大家的搭配</h2>
-          <p>点赞、评论，或点「试穿此搭」把整套还原到自己的画板。</p>
+          <p>点赞、评论，或打开造型看这套搭配的单品。</p>
         </div>
         <div class="action-row">
           <span class="chip cursor-default tabular-nums">
@@ -220,7 +226,7 @@ onMounted(async () => {
           @like="store.like(post)"
           @remove="remove(post)"
           @comments="openComments(post)"
-          @try-on="tryOn"
+          @try-on="showOutfit(post)"
         />
       </div>
 
@@ -279,6 +285,28 @@ onMounted(async () => {
       @close="publishOpen = false"
       @published="flash('已发布到灵感社区')"
     />
+
+    <BaseModal :open="!!preview" :title="preview?.outfitName || preview?.title || '查看造型'" width="lg"
+      description="社区公开造型。可以到工作台，从自己的衣橱选择类似单品。"
+      @close="preview = null">
+      <div v-if="preview" class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <figure v-for="(item, index) in preview.outfitItems" :key="index" class="min-w-0">
+          <div class="photo-tile aspect-square overflow-hidden rounded-xl">
+            <img v-if="item.imageUrl" :src="item.imageUrl" :alt="item.name" loading="lazy" class="size-full object-cover" />
+            <span v-else class="on-photo grid size-full place-items-center text-xs">无单品图</span>
+          </div>
+          <figcaption class="mt-2 text-xs text-mist-300">{{ item.name }}</figcaption>
+        </figure>
+        <template v-if="!preview.outfitItems?.length">
+          <img v-for="(url, index) in preview.images" :key="index" :src="url" alt="帖子搭配图" loading="lazy"
+            class="aspect-square w-full rounded-xl object-cover" />
+          <p v-if="!preview.images.length" class="col-span-full text-sm text-mist-400">这条分享没有关联单品或照片。</p>
+        </template>
+      </div>
+      <template #footer>
+        <RouterLink class="btn-primary" to="/mirror">去工作台搭配</RouterLink>
+      </template>
+    </BaseModal>
 
     <CommentsDialog
       :open="commentsOpen"

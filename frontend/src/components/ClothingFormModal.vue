@@ -25,6 +25,8 @@ const createBlank = (): ClothingPayload => ({
   styleTags: [],
   material: '',
   brand: '',
+  imageUrl: '',
+  modelUrl: undefined,
   price: undefined,
   purchaseDate: '',
   favorite: false,
@@ -84,6 +86,8 @@ watch(
         styleTags: [...item.styleTags],
         material: item.material ?? '',
         brand: item.brand ?? '',
+        imageUrl: item.imageUrl ?? '',
+        modelUrl: item.modelUrl,
         price: item.price ?? undefined,
         purchaseDate: item.purchaseDate ?? '',
         favorite: item.favorite,
@@ -212,7 +216,7 @@ function handleSubmit() {
         </div>
 
         <div class="sm:col-span-2">
-          <label class="field-label" for="imageUrl">单品图片</label>
+          <label class="field-label" for="imageUrl">衣橱封面</label>
           <div class="flex items-center gap-2">
             <input id="imageUrl" v-model="form.imageUrl" class="field-input" placeholder="上传图片，或直接填图片地址" />
             <label class="btn-ghost shrink-0 cursor-pointer whitespace-nowrap !px-3 !py-2 !text-xs">

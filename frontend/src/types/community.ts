@@ -16,6 +16,8 @@ export interface CommunityPost {
   itemIds: number[]
   itemNames: string[]
   itemImages: string[]
+  ownOutfit?: boolean
+  outfitItems?: { name: string; imageUrl?: string }[]
   createdAt: string
 }
 

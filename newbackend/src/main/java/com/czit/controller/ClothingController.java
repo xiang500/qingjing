@@ -1,7 +1,7 @@
 package com.czit.controller;
 
-import com.czit.common.Result;
 import com.czit.common.PageResult;
+import com.czit.common.Result;
 import com.czit.dto.ClothingQuery;
 import com.czit.dto.ClothingSaveRequest;
 import com.czit.service.ClothingService;
@@ -18,8 +18,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 衣橱单品接口。
@@ -44,6 +47,12 @@ public class ClothingController {
     @GetMapping("/stats")
     public Result stats() {
         return Result.ok(clothingService.stats());
+    }
+
+    /** Loads the clothes referenced by a saved outfit without paging through the closet. */
+    @GetMapping("/by-ids")
+    public Result byIds(@RequestParam List<Long> ids) {
+        return Result.ok(clothingService.details(ids));
     }
 
     @GetMapping("/{id}")

@@ -66,7 +66,7 @@ async function submit() {
   <BaseModal
     :open="open"
     title="分享一套穿搭"
-    description="发布后会出现在灵感社区，其他人可以直接试穿同款搭配"
+    description="发布后会出现在灵感社区，其他人可以查看你分享的造型"
     width="md"
     @close="emit('close')"
   >
@@ -137,7 +137,7 @@ async function submit() {
           </svg>
         </div>
         <p class="mt-1.5 text-[10px] leading-relaxed text-mist-500">
-          关联后，其他人可以在社区里一键试穿这套搭配。
+          关联后，社区访客可以查看这套搭配的单品名称和图片。
         </p>
       </div>
 
@@ -157,7 +157,7 @@ async function submit() {
           <path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.4l-1.9-5.6L4.5 11 10.1 9 12 3.5Z" stroke-linejoin="round" />
         </svg>
         <p class="text-[11px] leading-relaxed text-mist-400">
-          发布小贴士：标题写清场景（通勤 / 约会 / 周末），正文说清配色与单品，更容易被试穿。
+          在标题中写明通勤、约会或周末等场景，再用正文介绍配色和单品，方便大家参考。
         </p>
       </div>
 

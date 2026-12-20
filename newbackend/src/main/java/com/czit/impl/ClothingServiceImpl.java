@@ -208,6 +208,16 @@ public class ClothingServiceImpl implements ClothingService {
                 .in(Clothing::getId, ids));
     }
 
+    @Override
+    public List<ClothingVO> details(List<Long> ids) {
+        if (ids == null || ids.size() > 24 || ids.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new BizException("每次可查询最多 24 件有效单品");
+        }
+        var byId = new java.util.HashMap<Long, Clothing>();
+        findOwnedByIds(ids).forEach(item -> byId.put(item.getId(), item));
+        return ids.stream().distinct().filter(byId::containsKey).map(byId::get).map(this::toVO).toList();
+    }
+
     private Clothing requireOwned(long id) {
         Clothing entity = clothingMapper.selectById(id);
         if (entity == null) {

@@ -76,11 +76,12 @@ public class CommunityServiceImpl implements CommunityService {
                         .orderByDesc(Post::getCreatedAt)
                         .orderByDesc(Post::getId));
 
-        List<Post> posts = result.getRecords();
-        if (posts.isEmpty()) {
-            return new PageResult<>(List.of(), result.getTotal(), result.getCurrent(), result.getSize());
-        }
+        List<PostVO> posts = toViews(result.getRecords(), userId);
+        return new PageResult<>(posts, result.getTotal(), result.getCurrent(), result.getSize());
+    }
 
+    private List<PostVO> toViews(List<Post> posts, long userId) {
+        if (posts.isEmpty()) return List.of();
         Set<Long> authorIds = posts.stream().map(Post::getUserId).collect(Collectors.toSet());
         Map<Long, User> authors = new HashMap<>();
         userMapper.selectBatchIds(authorIds).forEach(user -> authors.put(user.getId(), user));
@@ -107,18 +108,20 @@ public class CommunityServiceImpl implements CommunityService {
                 .map(PostLike::getPostId)
                 .collect(Collectors.toSet());
 
-        List<PostVO> records = posts.stream().map(post -> {
+        return posts.stream().map(post -> {
             User author = authors.get(post.getUserId());
             Outfit outfit = post.getOutfitId() == null ? null : outfits.get(post.getOutfitId());
             List<String> itemNames = new ArrayList<>();
             List<String> itemImages = new ArrayList<>();
             List<Long> itemIds = new ArrayList<>();
+            List<PostVO.PublicOutfitItem> previewItems = new ArrayList<>();
             if (outfit != null) {
                 for (Long id : JsonUtils.parseLongList(outfit.getItemIds())) {
                     Clothing item = clothing.get(id);
                     if (item != null) {
                         itemIds.add(id);
                         itemNames.add(item.getName());
+                        previewItems.add(new PostVO.PublicOutfitItem(item.getName(), item.getImageUrl()));
                         if (item.getImageUrl() != null) {
                             itemImages.add(item.getImageUrl());
                         }
@@ -146,19 +149,20 @@ public class CommunityServiceImpl implements CommunityService {
                     itemIds,
                     itemNames,
                     itemImages,
+                    outfit != null && outfit.getUserId() != null && outfit.getUserId() == userId,
+                    previewItems,
                     post.getCreatedAt());
         }).toList();
-
-        return new PageResult<>(records, result.getTotal(), result.getCurrent(), result.getSize());
     }
 
     @Override
     @Transactional
     public PostVO publish(PublishRequest request) {
         long userId = UserContext.requireUserId();
-        if (request.title() == null || request.title().isBlank()) {
+        if (request == null || request.title() == null || request.title().isBlank()) {
             throw new BizException("给这套搭配起个标题吧");
         }
+        if (request.title().strip().length() > 128) throw new BizException("标题最多 128 字");
         if (request.content() != null && request.content().length() > 500) {
             throw new BizException("正文最多 500 字");
         }
@@ -204,10 +208,7 @@ public class CommunityServiceImpl implements CommunityService {
         post.setDeleted(0);
         postMapper.insert(post);
 
-        return page(1, 1).getRecords().stream()
-                .filter(item -> item.id().equals(post.getId()))
-                .findFirst()
-                .orElseThrow(() -> new BizException("发布成功但读取失败，请刷新"));
+        return toViews(List.of(post), userId).get(0);
     }
 
     @Override

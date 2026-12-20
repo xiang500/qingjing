@@ -22,6 +22,9 @@ public record PostVO(
         List<Long> itemIds,
         List<String> itemNames,
         List<String> itemImages,
+        boolean ownOutfit,
+        List<PublicOutfitItem> outfitItems,
         LocalDateTime createdAt
 ) {
+    public record PublicOutfitItem(String name, String imageUrl) {}
 }

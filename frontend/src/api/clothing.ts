@@ -26,6 +26,11 @@ export function fetchClothingDetail(id: number) {
   return request<Clothing>({ url: `/clothing/${id}`, method: 'GET' })
 }
 
+export function fetchClothingByIds(ids: number[]) {
+  if (!ids.length) return Promise.resolve([] as Clothing[])
+  return request<Clothing[]>({ url: '/clothing/by-ids', method: 'GET', params: { ids: ids.join(',') } })
+}
+
 export function createClothing(payload: ClothingPayload) {
   return request<Clothing>({ url: '/clothing', method: 'POST', data: payload })
 }

@@ -1,0 +1,24 @@
+# Torch and the two native extensions are installed in order by setup.sh.
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+scipy>=1.11.4,<1.15
+pillow>=10,<12
+matplotlib>=3.8,<3.11
+scikit-image>=0.23,<0.26
+scikit-learn>=1.4,<1.7
+imageio>=2.34,<3
+imageio-ffmpeg
+trimesh>=4.4,<5
+PyOpenGL==3.1.10
+PyGLM>=2.7,<3
+av>=12,<15
+dominate
+fvcore==0.1.5.post20221221
+iopath>=0.1.7,<0.1.10
+tabulate
+tqdm
+pyyaml
+Cython>=3,<3.1
+ninja
+lap>=0.5.12
+aiohttp>=3.11.18,<4

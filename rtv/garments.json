@@ -1,0 +1,62 @@
+{
+  "source": "wuzaiqiang/rtv_ckpts",
+  "revision": "836124d24e194748f7ce8648f689a32d3c334a51",
+  "garments": {
+    "coat": {
+      "folder": "coat_seq_vmssdp2ta_576",
+      "name": "长款外套",
+      "kind": "sequence",
+      "size": 739288418,
+      "sha256": "b21b9d3027dd2dca589dc2546669b7b2b5c24ee0f737a5275f9b55063efb6a73"
+    },
+    "han": {
+      "folder": "han_seq_vmssdp2ta_576",
+      "name": "汉服",
+      "kind": "sequence",
+      "size": 739288418,
+      "sha256": "9aea1a83344c118bda80ca52a14dbe65007679d66d6ddacef11a6980b878a78e"
+    },
+    "jin_17": {
+      "folder": "jin_17_vmsdp2ta",
+      "name": "玫红褶裥衬衫",
+      "kind": "upper",
+      "size": 729844831,
+      "sha256": "38daed4841b444c37c06cd2194dd94ab31cdf3183da476d9009366cf27587df1"
+    },
+    "jin_18": {
+      "folder": "jin_18_vmsdp2ta",
+      "name": "蝴蝶结针织衫",
+      "kind": "upper",
+      "size": 729845274,
+      "sha256": "8dbee204614aa232cfe481ad3e59de09c0ba6a7e95bb408229fe20f777794440"
+    },
+    "jin_22": {
+      "folder": "jin_22_vmsdp2ta",
+      "name": "米色西装与飘带衬衫",
+      "kind": "upper",
+      "size": 729845274,
+      "sha256": "3cf15749ac39229715a759dcf36a1139b791d383d670cf9081c2b58813dca5b1"
+    },
+    "lab_03": {
+      "folder": "lab_03_vmsdp2ta",
+      "name": "雪山印花黑 T",
+      "kind": "upper",
+      "size": 729845274,
+      "sha256": "58c4e060e44d0a0042798866442d31419d9ef3df37c8aeece6b52c2bb92ff629"
+    },
+    "lab_04": {
+      "folder": "lab_04_vmsdp2ta",
+      "name": "白色圆领 T 恤",
+      "kind": "upper",
+      "size": 729845274,
+      "sha256": "aef8a62a7207620d80d640256d3c150ee37ffdfaa7d5ca7d1abf9a95a0bc89b9"
+    },
+    "lab_07": {
+      "folder": "lab_07_vmsdp2ta",
+      "name": "深灰 Polo 衫",
+      "kind": "upper",
+      "size": 729845274,
+      "sha256": "423faed2378bb6fe123f5b29fd94807128c3803cede2bc115e4a44fc2fc07c52"
+    }
+  }
+}

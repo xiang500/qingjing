@@ -29,5 +29,29 @@ Thumbs.db
 # 运行期上传的图片（仅本地保留）
 newbackend/uploads/
 
+# RTV 运行环境、自有衣物配置、模型和录制素材仅在本机使用
+/rtv/.runtime/
+/rtv/garments.local.json
+/rtv/**/__pycache__/
+/rtv/.venv/
+/rtv/jobs/
+/rtv/weights/
+/rtv/**/*.pth
+/rtv/**/*.pt
+/rtv/**/*.ckpt
+/rtv/**/*.onnx
+/rtv/**/*.safetensors
+/rtv/**/*.pkl
+/rtv/**/*.mp4
+/rtv/**/*.m4v
+/rtv/**/*.mov
+/rtv/**/*.webm
+
+# 本地环境和私人交接笔记
+.env
+.env.*
+!.env.example
+/docs/HANDOVER.md
+
 # 早期 3D 方案遗留素材（如恢复则需要重新拉取）
 Universal Base Characters*/

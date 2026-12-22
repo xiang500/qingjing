@@ -10,6 +10,9 @@ export interface RtvItem {
 export interface Device {
   version: number
   gpu: string | null
+  mesa?: boolean
+  liveMetrics?: boolean
+  liveLayers?: boolean
   busy: boolean
   garments: RtvItem[]
   maxBytes: number
@@ -34,7 +37,34 @@ export interface FilmInfo {
   stats: Array<{ id: string; frames: number; applied: number }>
 }
 
-type ResponseMessage = Progress | FilmInfo
+export type Preview = 'fast' | 'detail'
+
+export interface LayerBox {
+  width: number
+  height: number
+  x: number
+  y: number
+  drawWidth: number
+  drawHeight: number
+}
+
+export interface FrameMetrics {
+  type: 'frame'
+  layer?: LayerBox | null
+  hint: '' | 'multiple' | 'full'
+  mixed: boolean
+  ms: {
+    body: number
+    parts: number
+    mesh: number
+    garment: number
+    blend: number
+    codec: number
+    service: number
+  }
+}
+
+type ResponseMessage = Progress | FilmInfo | FrameMetrics
   | { type: 'ready' | 'loading'; id: string; pass?: number }
   | { type: 'upload' | 'complete' }
   | { type: 'error'; message: string }
@@ -86,7 +116,7 @@ export function channel(signal: AbortSignal, request: object) {
   function send(data: ArrayBuffer | object) {
     signal.throwIfAborted()
     if (socket.readyState !== WebSocket.OPEN) throw problem ?? new Error(unavailable)
-    socket.send(data instanceof ArrayBuffer ? data : JSON.stringify(data))
+    socket.send(data instanceof ArrayBuffer || data instanceof Blob ? data : JSON.stringify(data))
   }
   signal.addEventListener('abort', cancel, { once: true })
   socket.onopen = () => {

@@ -5,8 +5,9 @@ import { fetchClothingDetail } from '@/api/clothing'
 import { useAuthStore } from '@/stores/auth'
 import type { Clothing } from '@/types/clothing'
 import { binding, canLinkRtv, itemNumber, saveBinding } from './binding'
-import { catalog, channel, type Device, type FilmInfo, type Layout, type Progress } from './transport'
+import { catalog, channel, type Device, type FilmInfo, type FrameMetrics, type Layout, type Preview, type Progress } from './transport'
 import { live } from './camera'
+import { measurementText, type Measurement } from './preview'
 import { exportFilm } from './export'
 
 type Phase = 'idle' | 'connecting' | 'loading' | 'permission' | 'live' | 'upload' | 'render' | 'download'
@@ -49,6 +50,14 @@ export function useRtvStudio(itemId?: number) {
   const shown = ref(false)
   const applied = ref(false)
   const fps = ref(0)
+  const quality = ref<Preview>('fast')
+  const previewMode = () => device.value?.liveMetrics ? quality.value : 'detail'
+  const hint = ref<FrameMetrics['hint']>('')
+  const measurement = shallowRef<Measurement>()
+  const copyStatus = ref('')
+  const diagnostics = computed(() => measurement.value
+    ? measurementText(measurement.value, !!device.value?.mesa, selected.value?.kind === 'sequence')
+    : '')
   const reveal = ref(0)
   const source = shallowRef<File>()
   const sourceUrl = ref('')
@@ -73,6 +82,7 @@ export function useRtvStudio(itemId?: number) {
   let disposed = false
   let recorder: MediaRecorder | undefined
   let clock: number | undefined
+  let frameExpiry: number | undefined
 
   async function refresh() {
     if (busy.value) return
@@ -148,10 +158,38 @@ export function useRtvStudio(itemId?: number) {
     void adoptRecommendation(rec, 'TRY_ON', itemId).catch(() => { reported = false })
   }
 
+  function clearStats() {
+    window.clearTimeout(frameExpiry)
+    fps.value = 0
+    measurement.value = undefined
+    hint.value = ''
+    copyStatus.value = ''
+  }
+
+  function setPreview(value: Preview) {
+    if (!device.value?.liveMetrics || value === quality.value || seconds.value ||
+        (busy.value && phase.value !== 'live')) return
+    quality.value = value
+    applied.value = false
+    clearStats()
+  }
+
+  async function copyStats() {
+    const text = diagnostics.value
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      copyStatus.value = '已复制耗时数据'
+    } catch {
+      copyStatus.value = '请选中上方文字手动复制'
+    }
+  }
+
   function choose(id: string) {
     if (current.value === id || (busy.value && phase.value !== 'live') || seconds.value) return
     if (!available.value.some(g => g.id === id)) return
     const previous = current.value
+    clearStats()
     current.value = id
     if (second.value === id || !second.value) second.value = previous || alternatives.value[0]?.id || ''
     applied.value = false
@@ -200,7 +238,8 @@ export function useRtvStudio(itemId?: number) {
     old?.abort()
     phase.value = 'idle'
     progress.value = undefined
-    fraction.value = fps.value = reveal.value = 0
+    fraction.value = reveal.value = 0
+    clearStats()
     applied.value = shown.value = false
     preview()
     for (const canvas of [original.value, output.value]) {
@@ -289,16 +328,26 @@ export function useRtvStudio(itemId?: number) {
     try {
       if (mode.value === 'live') {
         if (!camera.value || !original.value || !output.value) throw new Error('预览画面未就绪。')
-        const socket = channel(active.signal, { type: 'live', garment: first })
+        const socket = channel(active.signal, {
+          type: 'live', garment: first, preview: previewMode(), metrics: !!device.value?.liveMetrics,
+          layers: !!device.value?.liveLayers,
+        })
         await live(socket, first, active.signal, {
           input: camera.value, original: original.value, output: output.value,
           selection: () => current.value,
+          preview: previewMode,
           loading,
           permission: () => { phase.value = 'permission' },
-          displayed: (id, hit, rate) => {
+          displayed: (id, hit, rate, framing, stats) => {
             phase.value = 'live'
             shown.value = true
             fps.value = rate
+            if (hit) {
+              window.clearTimeout(frameExpiry)
+              frameExpiry = window.setTimeout(() => { fps.value = 0 }, 1000)
+            }
+            hint.value = framing
+            if (stats) measurement.value = stats
             applied.value = hit
             if (hit) onApplied(id)
           },
@@ -349,6 +398,7 @@ export function useRtvStudio(itemId?: number) {
   return {
     mode, phase, busy, error, device, checking, note, current, second, layout, loadingId, options,
     available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
+    quality, setPreview, hint, diagnostics, copyStatus, copyStats,
     source, sourceUrl, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
     linked, linkTip, refresh, choose, link, setFile, discardResult, useMode, start, stop, record, snapshot,
   }

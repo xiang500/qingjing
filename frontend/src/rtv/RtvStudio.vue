@@ -8,6 +8,7 @@ const room = useRtvStudio(props.itemId)
 const {
   mode, phase, busy, error, device, checking, note, current, second, layout, loadingId, options,
   available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
+  quality, hint, diagnostics, copyStatus,
   source, sourceUrl, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
   linked, linkTip,
 } = room
@@ -26,7 +27,10 @@ const info = computed(() => {
     case 'loading': return '正在载入「' + nameOf(loadingId.value) + '」'
     case 'live':
       if (seconds.value) return '录制原片中 · ' + seconds.value + ' 秒'
-      return applied.value ? nameOf(current.value) : '还没识别到身体，正在显示原片'
+      if (hint.value === 'multiple') return applied.value ? '检测到多人，请保持单人居中' : '请单人居中，当前显示原片'
+      if (!applied.value) return '还没识别到合适的人物，正在显示原片'
+      if (hint.value === 'full') return '请后退一点，让头顶和双脚都入镜'
+      return nameOf(current.value)
     case 'upload': return '传入本机 · ' + Math.round(fraction.value * 100) + '%'
     case 'download': return '正在接收成片 · ' + Math.round(fraction.value * 100) + '%'
     case 'render': {
@@ -39,7 +43,7 @@ const info = computed(() => {
   }
 })
 const guidance = computed(() => selected.value?.kind === 'sequence'
-  ? '单人全身入镜，留出脚边和袖口的空间。建议竖拍、缓慢转身。'
+  ? '单人全身入镜，头顶、袖口和脚边留白。建议穿贴身低领打底，缓慢转身。'
   : '让头部、双肩和腰部完整入镜。建议穿贴身打底，避免原衣露出。')
 const resultTitle = computed(() => {
   const out = result.value
@@ -81,6 +85,7 @@ function drop(event: DragEvent) {
           </div>
           <span class="device"><i :class="{ connected: device?.gpu }" />
             {{ checking ? '正在连接' : device?.gpu || (device ? '未检测到 CUDA' : '本机未连接') }}
+            <span v-if="device?.mesa">· Mesa</span>
           </span>
         </div>
         <div class="screen" @dragover.prevent @drop.prevent="drop">
@@ -126,13 +131,23 @@ function drop(event: DragEvent) {
 
           <div v-if="shown || (busy && previewUrl)" class="screen-note">
             <span>{{ info }}</span>
-            <span v-if="shown">{{ fps }} 帧 / 秒</span>
+            <span v-if="shown" title="最近一秒实际显示的有效试穿帧">试穿 {{ fps }} 帧 / 秒</span>
             <span v-else-if="progress">已试穿 {{ progress.applied }} 帧</span>
           </div>
         </div>
 
         <div class="controls">
           <template v-if="isLive">
+            <div v-if="device?.liveMetrics && device.gpu" class="line preview-settings">
+              <div class="segments" role="group" aria-label="相机预览画质">
+                <button type="button" :disabled="locked" :aria-pressed="quality === 'fast'"
+                  @click="room.setPreview('fast')">流畅预览</button>
+                <button type="button" :disabled="locked" :aria-pressed="quality === 'detail'"
+                  @click="room.setPreview('detail')">精细预览</button>
+              </div>
+              <span>只影响预览和截图，录制保留原片</span>
+            </div>
+            <p v-else-if="device?.gpu">当前服务没有预览档位。更新本机 RTV 源码并重启推理服务后，刷新页面即可使用。</p>
             <label v-if="shown" class="reveal">
               <span>原片</span>
               <input v-model.number="reveal" type="range" min="0" max="100" aria-label="拖动分界线，调整左侧原片的显示比例" />
@@ -148,8 +163,19 @@ function drop(event: DragEvent) {
               </template>
               <button v-if="busy" class="btn-ghost" type="button" @click="room.stop">{{ shown ? '关闭相机' : '取消' }}</button>
             </div>
-            <p v-if="shown">拖动滑块比较同一帧。录制只保留原片，结束后可选双款同屏。</p>
+            <p v-if="shown">{{ guidance }} 拖动滑块比较同一帧。</p>
             <p v-else-if="!busy">开启后，镜头画面仅送到这台电脑的 RTV 服务，不录音。离开页面会关闭相机。</p>
+            <details v-if="shown && device?.liveMetrics" class="metrics">
+              <summary>查看耗时明细</summary>
+              <template v-if="diagnostics">
+                <p class="figures">{{ diagnostics }}</p>
+                <div class="line">
+                  <button type="button" class="text-button" @click="room.copyStats">复制耗时数据</button>
+                  <span role="status">{{ copyStatus || '只复制以上文字，不含相机画面' }}</span>
+                </div>
+              </template>
+              <p v-else>正在采集有效试穿帧，前两帧用于预热。请站在画面中央。</p>
+            </details>
           </template>
           <template v-else>
             <div v-if="activeFilm && result" class="finished">
@@ -300,6 +326,11 @@ img.sample { transform: scale(1.48) translateY(-7%); }
 .controls, .wardrobe { display: grid; padding: var(--space-4); gap: var(--space-3); }
 .reveal { font-size: .8rem; color: var(--c-ink-2); }
 .reveal input { min-width: 0; flex: 1; accent-color: var(--c-accent); cursor: ew-resize; }
+.preview-settings, .metrics { font-size: .79rem; color: var(--c-ink-3); }
+.preview-settings button:disabled { opacity: .62; cursor: not-allowed; }
+.metrics { border-top: 1px solid var(--c-line-soft); padding-top: var(--space-2); }
+.metrics summary { color: var(--c-ink-2); cursor: pointer; width: fit-content; }
+.metrics .figures { user-select: text; white-space: pre-line; font-variant-numeric: tabular-nums; margin-block: var(--space-2); }
 .file { cursor: pointer; }
 .file:focus-within, .studio-page button:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
 .filename { font-size: .8rem; flex: 1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; min-width: 5rem; }

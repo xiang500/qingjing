@@ -1,0 +1,165 @@
+"""Per-frame RTV adapter. All model and EGL work stays on the engine's thread."""
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass
+from time import perf_counter
+
+import cv2
+import numpy as np
+
+from pose_maps import choose_person, extract_pose
+
+
+@dataclass
+class Layer:
+    bgra: np.ndarray
+    protected: np.ndarray
+    to_frame: np.ndarray
+
+
+class Fitting:
+    def __init__(self, processor, sequence):
+        from detectron2.data.transforms import ResizeShortestEdge
+
+        self.processor = processor
+        self.seq = sequence
+        self.size = (processor.roi_width, processor.roi_height) if sequence else (512, 512)
+        self.body = processor.full_body if sequence else processor.upper_body
+        self.predictor = processor.densepose_extractor.predictor
+        self.native_resize = self.predictor.aug
+        self.live_resize = ResizeShortestEdge([448, 448], 768)
+        self.box_head = self.predictor.model.roi_heads.box_predictor
+        self.native_limit = self.box_head.test_topk_per_image
+        self.native_score = self.box_head.test_score_thresh
+        self.mesa = os.environ.get("QJ_EGL") == "mesa"
+        self.mesh_size = None
+        self.mixed = True
+        self.timings = {}
+        self.hint = ""
+        self.reset()
+
+    def reset(self):
+        self.anchor = self.crop = self.last_time = None
+        if self.seq:
+            self.processor.viton_model.reset()
+
+    def _transform(self, joints, now, interval):
+        w, h = self.size
+        if self.seq:
+            center = joints[0]
+            extent = np.linalg.norm(joints[15] - joints[[10, 11]].mean(axis=0)) * 1.4
+        else:
+            center = .8 * joints[9] + .2 * joints[12]
+            extent = np.linalg.norm(joints[15] - joints[0]) * 2.9
+        if not np.isfinite(extent) or extent < 16:
+            return None
+
+        # Smooth centre and scale in pixels. A fixed 90% history at 3 FPS
+        # would trail a moving person for seconds. Offline uses the clip clock.
+        crop = np.array([*center, extent], dtype=np.float64)
+        if self.crop is not None:
+            elapsed = interval if interval is not None else now - self.last_time
+            drift = np.linalg.norm(crop - self.crop) / max(1, self.crop[2])
+            history = math.exp(-max(.001, elapsed) / .20) * max(0., 1. - 6. * drift)
+            crop = self.crop * history + crop * (1. - history)
+        self.crop, self.last_time = crop, now
+        x, y, extent = crop
+        sx, sy = (w - 1) / (extent * w / h), (h - 1) / extent
+        return np.array([[sx, 0., (w - 1) / 2 - sx * x],
+                         [0., sy, (h - 1) / 2 - sy * y]], dtype=np.float64)
+
+    def _mesh(self, params, index, width, height, transform, fast):
+        # Mesa rasterises on the CPU. Only shrink the intermediate framebuffer,
+        # and carry its pixel centres into the original camera coordinate system.
+        scale = min(1., 640 / max(width, height)) if self.mesa and fast else 1.
+        mw, mh = [max(4, round(v * scale / 4) * 4) for v in (width, height)]
+        if self.mesh_size != (mw, mh):
+            self.body.flat_render = None
+            self.mesh_size = (mw, mh)
+        vertices = params["verts"][index] + params["cam_trans"][index]
+        vertices[:, 2].neg_()
+        mesh = self.body.render(vertices.detach().cpu(), height=mh, width=mw)
+        if (mw, mh) != (width, height):
+            rx, ry = width / mw, height / mh
+            transform = transform @ np.array([[rx, 0, .5 * (rx - 1)],
+                                               [0, ry, .5 * (ry - 1)], [0, 0, 1]])
+        return cv2.warpAffine(mesh, transform, self.size,
+                              flags=cv2.INTER_NEAREST if self.seq else cv2.INTER_LINEAR)
+
+    def _generate(self, mesh, features, fast):
+        import torch
+
+        # Upload a single packed byte tensor. RTV reverses only the mesh channels.
+        packed = np.concatenate((mesh[:, :, ::-1], features), axis=2)
+        inputs = torch.from_numpy(packed).cuda().permute(2, 0, 1).unsqueeze(0)
+        inputs = inputs.float().div_(127.5).sub_(1.)
+        generator = self.processor.viton_model
+        if fast and self.mixed:
+            try:
+                with torch.autocast("cuda", dtype=torch.float16):
+                    target = generator.forward(inputs)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except RuntimeError:
+                # A custom generator may have an operator without an FP16 path.
+                # Never reuse a partially updated recurrent state.
+                self.mixed = False
+                if self.seq:
+                    generator.reset()
+                target = generator.forward(inputs)
+        else:
+            target = generator.forward(inputs)
+        # Full-body alpha is in [-1, 1], upper-body alpha is already in [0, 1].
+        bgra = target[0, [2, 1, 0, 3]].float()
+        bgra[:3].add_(1.).mul_(127.5)
+        if self.seq:
+            bgra[3].add_(1.).mul_(127.5)
+        else:
+            bgra[3].mul_(255.)
+        return bgra.clamp_(0, 255).to(torch.uint8).permute(1, 2, 0).contiguous().cpu().numpy()
+
+    def run(self, raw, fast, interval):
+        start = perf_counter()
+        self.timings = {}
+        self.hint = ""
+        height, width = raw.shape[:2]
+        params = self.processor.smpl_regressor.forward(raw, False)
+        if params is None:
+            self.timings["body"] = round((perf_counter() - start) * 1000, 1)
+            return None
+        poses = params["pj2d_org"][:, :16, :2].detach().cpu().numpy()
+        choice = choose_person(poses, width, height, self.anchor)
+        after_body = perf_counter()
+        self.timings["body"] = round((after_body - start) * 1000, 1)
+        if choice is None:
+            return None
+        index, anchor = choice
+        joints = poses[index]
+        # Limit work before the DensePose head runs, not just when decoding its output.
+        # Keep several candidates so the central person can beat a nearer bystander.
+        self.predictor.aug = self.live_resize if fast else self.native_resize
+        self.box_head.test_topk_per_image = 4 if fast else self.native_limit
+        self.box_head.test_score_thresh = max(.35, self.native_score) if fast else self.native_score
+        pose, multiple = extract_pose(self.predictor, raw, joints, self.seq)
+        after_map = perf_counter()
+        self.timings["parts"] = round((after_map - after_body) * 1000, 1)
+        if multiple or len(poses) > 1:
+            self.hint = "multiple"
+        elif self.seq and (joints[15, 1] < .07 * height or joints[[10, 11], 1].max() > .97 * height):
+            self.hint = "full"
+        if pose is None:
+            # Do not generate a loose garment from a skeleton and a blank/other person's map.
+            return None
+        transform = self._transform(joints, start, interval)
+        if transform is None:
+            return None
+        self.anchor = anchor
+        features, protected = pose.crop(transform, self.size, self.seq)
+        mesh = self._mesh(params, index, width, height, transform, fast)
+        after_mesh = perf_counter()
+        self.timings["mesh"] = round((after_mesh - after_map) * 1000, 1)
+        bgra = self._generate(mesh, features, fast)
+        self.timings["garment"] = round((perf_counter() - after_mesh) * 1000, 1)
+        return Layer(bgra, protected, cv2.invertAffineTransform(transform))

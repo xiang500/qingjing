@@ -5,22 +5,22 @@ import gc
 import os
 import sys
 from dataclasses import dataclass
+from time import perf_counter
 
 import cv2
 import numpy as np
 
 from registry import SOURCE, WEIGHTS, Garment, StudioError
+from rtv_frame import Fitting, Layer
 
 
-@dataclass
-class Layer:
-    """Intercept the upstream final composition, after all native model inference."""
-    bgr: np.ndarray
-    alpha: np.ndarray
+def _edge_ramp():
+    x = np.clip((np.arange(256, dtype=np.float32) - 82) / 92, 0, 1)
+    return np.rint(255 * x * x * (3 - 2 * x)).astype(np.uint8)
 
 
-def capture_layer(_raw, bgr, alpha):
-    return Layer(bgr, alpha)
+EDGE = _edge_ramp()
+KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 
 
 def init_source():
@@ -59,10 +59,50 @@ def frame_error(exc: Exception) -> str:
     return "本次处理未完成。请查看推理终端的错误信息后重试。"
 
 
+@dataclass
+class Overlay:
+    bgra: np.ndarray
+    matrix: np.ndarray
+
+    def placement(self):
+        # OpenCV maps pixel centres. Canvas drawImage uses rectangle edges.
+        h, w = self.bgra.shape[:2]
+        sx, sy = float(self.matrix[0, 0]), float(self.matrix[1, 1])
+        return {"width": w, "height": h,
+                "x": float(self.matrix[0, 2]) + .5 * (1 - sx),
+                "y": float(self.matrix[1, 2]) + .5 * (1 - sy),
+                "drawWidth": w * sx, "drawHeight": h * sy}
+
+    def paint(self, original, export):
+        # Offline export and older clients composite here, using the same matte.
+        oh, ow = original.shape[:2]
+        h, w = self.bgra.shape[:2]
+        matrix = self.matrix.copy()
+        bounds = matrix @ np.array([[-2, w + 2], [-2, h + 2], [1, 1]])
+        left, top = np.maximum(0, np.floor(bounds[:, 0]).astype(int))
+        right, bottom = np.minimum([ow, oh], np.ceil(bounds[:, 1]).astype(int))
+        if right <= left or bottom <= top:
+            return None
+        matrix[:, 2] -= [left, top]
+        alpha = cv2.extractChannel(self.bgra, 3)
+        weights = cv2.cvtColor(alpha, cv2.COLOR_GRAY2BGRA)
+        premul = cv2.multiply(self.bgra, weights, scale=1. / 255)
+        warped = cv2.warpAffine(premul, matrix, (int(right - left), int(bottom - top)),
+                                flags=cv2.INTER_CUBIC if export else cv2.INTER_LINEAR)
+        opacity = cv2.extractChannel(warped, 3)
+        weight = cv2.cvtColor(opacity, cv2.COLOR_GRAY2BGR)
+        colour = cv2.min(cv2.cvtColor(warped, cv2.COLOR_BGRA2BGR), weight)
+        output = original.copy()
+        region = output[top:bottom, left:right]
+        background = cv2.multiply(region, cv2.bitwise_not(weight), scale=1. / 255)
+        cv2.add(colour, background, dst=region)
+        return output
+
+
 class Engine:
     def __init__(self):
         self.model = None
-        self.module = None
+        self.fit: Fitting | None = None
         self.item: Garment | None = None
         self.geometry = None
         self.last_gray = self.last_mask = None
@@ -71,14 +111,13 @@ class Engine:
     def reset(self):
         self.missing = 0
         self.last_gray = self.last_mask = None
-        if self.item and self.item.kind == "sequence" and self.model is not None:
-            self.model.viton_model.reset()
-            self.model.temporal_smoothing.past_trans = None
+        if self.fit is not None:
+            self.fit.reset()
 
     def close(self):
         import torch
         self.reset()
-        self.item = self.module = self.model = self.geometry = None
+        self.item = self.fit = self.model = self.geometry = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -116,74 +155,110 @@ class Engine:
             raise StudioError("衣物权重加载失败，本次没有生成试穿结果。")
         processor.viton_model.eval()
         torch.backends.cudnn.benchmark = False
-        self.module = module
+        self.fit = Fitting(processor, item.kind == "sequence")
         self.item = item
         self.model = processor
         self.reset()
 
-    def _edge(self, raw, alpha, export):
-        # Narrow, subpixel edges retain thin hems and strands. Reproject only
-        # the preceding boundary, never copy old face or garment RGB pixels.
-        eroded = cv2.erode(alpha, np.ones((3, 3), np.uint8))
-        values = cv2.addWeighted(alpha, .42, eroded, .58, 0)
-        matte = np.clip((values.astype(np.float32) - 85) / 86, 0, 1)
-        matte = matte * matte * (3 - 2 * matte)
-        matte = cv2.GaussianBlur(matte, (3, 3), .64)
-        if not export:
-            return matte
+    def _stabilize(self, raw, layer, matte):
+        # Follow just the matte boundary in garment coordinates. Never blend RGB
+        # from a previous exposure into the face, background or fabric.
         h, w = matte.shape
-        low = (max(32, w // 4), max(32, h // 4))
-        gray = cv2.cvtColor(cv2.resize(raw, low, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        low = (w // 4, h // 4)
+        inverse = layer.to_frame.copy()
+        inverse[:, 2] += inverse[:, :2] @ np.array([1.5, 1.5])
+        inverse[:, :2] *= 4
+        patch = cv2.warpAffine(raw, inverse, low, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
         if self.last_gray is not None and cv2.absdiff(gray, self.last_gray).mean() < 30:
             motion = cv2.calcOpticalFlowFarneback(gray, self.last_gray, None, .5, 3, 15, 3, 5, 1.2, 0)
-            flow = cv2.resize(motion, (w, h))
-            flow[:, :, 0] *= w / low[0]
-            flow[:, :, 1] *= h / low[1]
+            flow = cv2.resize(motion, (w, h)) * 4
             flow[:, :, 0] += np.arange(w, dtype=np.float32)
             flow[:, :, 1] += np.arange(h, dtype=np.float32)[:, None]
             previous = cv2.remap(self.last_mask, flow, None, cv2.INTER_LINEAR)
-            band = (matte > .015) & (matte < .985) & (np.abs(matte - previous) < .48)
-            matte[band] = matte[band] * .78 + previous[band] * .22
+            band = (matte > 4) & (matte < 251) & (cv2.absdiff(matte, previous) < 122)
+            matte[band] = cv2.addWeighted(matte, .78, previous, .22, 0)[band]
         self.last_gray, self.last_mask = gray, matte
         return matte
 
-    def apply(self, original: np.ndarray, export=False) -> tuple[np.ndarray, bool]:
+    def _cutout(self, original, raw, layer: Layer, export):
+        # Repair tiny holes but do not extend fabric over the neckline. A mild
+        # inward bias keeps thin sleeves; premultiplication avoids dark fringes.
+        alpha = cv2.extractChannel(layer.bgra, 3)
+        closed = cv2.morphologyEx(alpha, cv2.MORPH_CLOSE, KERNEL)
+        edge = cv2.addWeighted(closed, .72, cv2.erode(alpha, KERNEL), .28, 0)
+        matte = cv2.GaussianBlur(cv2.LUT(edge, EDGE), (3, 3), .56)
+        if export:
+            matte = self._stabilize(raw, layer, matte)
+        # Only current-frame head and hand pixels can occlude the generated fabric.
+        protected = cv2.GaussianBlur(cv2.erode(layer.protected, KERNEL), (5, 5), .8)
+        matte = cv2.min(matte, cv2.bitwise_not(protected))
+        x, y, w, h = cv2.boundingRect(matte)
+        if not w or not h:
+            return None
+
+        # The RTV crop is axis-aligned. Warp directly into the source-sized
+        # clothing rectangle, without first resampling through a preview image.
+        oh, ow = original.shape[:2]
+        scale = np.array([ow / raw.shape[1], oh / raw.shape[0]])
+        matrix = layer.to_frame.copy()
+        matrix[:, :2] *= scale[:, None]
+        matrix[:, 2] = (matrix[:, 2] + .5) * scale - .5
+        # Count only visible garment pixels, even when the predicted crop
+        # extends beyond the camera. A miss must never count towards try-on FPS.
+        factors = np.array([matrix[0, 0], matrix[1, 1]])
+        offset = matrix[:, 2]
+        start = np.maximum(0, np.ceil((-.5 - offset) / factors).astype(int))
+        end = np.minimum(matte.shape[::-1], np.ceil((np.array([ow, oh]) - .5 - offset) / factors).astype(int))
+        if np.any(start >= end):
+            return None
+        visible = matte[start[1]:end[1], start[0]:end[0]]
+        area = cv2.countNonZero(cv2.compare(visible, 128, cv2.CMP_GT)) * factors.prod()
+        if area < ow * oh * .003:
+            return None
+        # A transparent margin keeps the canvas sampler off the fabric boundary.
+        left, top = max(0, x - 2), max(0, y - 2)
+        layer.bgra[:, :, 3] = matte
+        patch = layer.bgra[top:y + h + 2, left:x + w + 2]
+        matrix[:, 2] += matrix[:, :2] @ [left, top]
+        return Overlay(patch, matrix)
+
+    def overlay(self, original: np.ndarray, *, fast=False, export=False, interval=None) -> Overlay | None:
         import torch
-        if self.item is None or self.model is None:
+        if self.item is None or self.fit is None:
             raise StudioError("请先选择已准备的款式。")
         oh, ow = original.shape[:2]
         ratio = min(1.0, 1024 / max(ow, oh))
         w = max(4, round(ow * ratio / 4) * 4)
         h = max(4, round(oh * ratio / 4) * 4)
         raw = original if (w, h) == (ow, oh) else cv2.resize(original, (w, h), interpolation=cv2.INTER_AREA)
-        seq = self.item.kind == "sequence"
-        if self.geometry != (w, h):
-            # FlatRenderer owns a fixed-size EGL framebuffer.
-            body = self.model.full_body if seq else self.model.upper_body
-            body.flat_render = None
-            self.geometry = (w, h)
+        fast = fast and not export
+        geometry = (w, h, fast, export)
+        if self.geometry != geometry:
+            self.geometry = geometry
             self.reset()
-        # The pinned processors return raw input when pose detection fails.
-        # Capture their real colour/alpha outputs so a miss cannot masquerade as a try-on.
-        compose = self.module.naive_overlay_alpha
-        self.module.naive_overlay_alpha = capture_layer
-        try:
-            with torch.no_grad():
-                layer = self.model.forward(raw) if seq else self.model(raw)
-        finally:
-            self.module.naive_overlay_alpha = compose
-        if not isinstance(layer, Layer) or np.count_nonzero(layer.alpha > 128) < w * h * .003:
+        with torch.no_grad():
+            layer = self.fit.run(raw, fast, interval if export else None)
+        start = perf_counter()
+        output = self._cutout(original, raw, layer, export) if layer is not None else None
+        self.fit.timings["blend"] = round((perf_counter() - start) * 1000, 1)
+        if output is None:
             self.last_gray = self.last_mask = None
             self.missing += 1
-            if self.missing >= 4:
+            if layer is not None and fast and self.fit.mixed and self.missing >= 2:
+                # A generator can yield an empty matte in FP16 without raising.
+                # Retry future frames in FP32, never replay a prior good exposure.
+                self.fit.mixed = False
                 self.reset()
+            elif self.missing >= 4:
+                self.reset()
+        else:
+            self.missing = 0
+        return output
+
+    def apply(self, original: np.ndarray, export=False, *, fast=False, interval=None) -> tuple[np.ndarray, bool]:
+        overlay = self.overlay(original, fast=fast, export=export, interval=interval)
+        if overlay is None:
             return original, False
-        self.missing = 0
-        matte = self._edge(raw, layer.alpha, export)
-        garment = layer.bgr
-        if (w, h) != (ow, oh):
-            # Leave unaltered pixels at source resolution, including the face and scenery.
-            matte = cv2.resize(matte, (ow, oh), interpolation=cv2.INTER_LINEAR)
-            garment = cv2.resize(garment, (ow, oh), interpolation=cv2.INTER_CUBIC)
-        merged = cv2.blendLinear(garment, original, matte, 1.0 - matte)
-        return merged, True
+        output = overlay.paint(original, export)
+        return (output, True) if output is not None else (original, False)

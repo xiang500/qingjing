@@ -163,7 +163,7 @@ def render(engine: Engine, source: Path, destination: Path, items: list[Garment]
                     break
                 if count >= math.ceil(MAX_SECONDS * info.fps):
                     raise StudioError(f"片段超过 {MAX_SECONDS} 秒，请裁短后再导出。")
-                result, hit = engine.apply(frame, export=True)
+                result, hit = engine.apply(frame, export=True, interval=1. / float(info.fps))
                 if left is not None:
                     a = read_frame(left, info)
                     if a is None:

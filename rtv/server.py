@@ -10,6 +10,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from time import perf_counter
 from urllib.parse import urlsplit
 
 import cv2
@@ -69,18 +70,42 @@ def command(msg):
     return value
 
 
-def infer_jpeg(engine: Engine, payload: bytes) -> bytes:
+def infer_jpeg(engine: Engine, payload: bytes, fast: bool, layers: bool):
+    start = perf_counter()
     with Image.open(io.BytesIO(payload), formats=["JPEG"]) as header:
         if min(header.size) < 128 or max(header.size) > 1280:
             raise StudioError("相机画面尺寸异常，请重新打开镜头。")
     frame = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if frame is None:
         raise StudioError("无法读取相机画面。")
-    output, hit = engine.apply(frame)
-    ok, encoded = cv2.imencode(".jpg", output, [cv2.IMWRITE_JPEG_QUALITY, 94])
-    if not ok:
-        raise StudioError("试穿画面编码失败。")
-    return bytes([int(hit)]) + encoded.tobytes()
+    decoded = perf_counter()
+    if layers:
+        overlay = engine.overlay(frame, fast=fast)
+        inferred = perf_counter()
+        # Crop before transfer. At most 512×512×4 bytes for an upper-body
+        # generator or 432×576×4 for a sequence. No second JPEG pass.
+        packet = (b"\x01" + cv2.cvtColor(overlay.bgra, cv2.COLOR_BGRA2RGBA).tobytes()
+                  if overlay is not None else b"\x00")
+    else:
+        output, hit = engine.apply(frame, fast=fast)
+        inferred = perf_counter()
+        ok, encoded = cv2.imencode(".jpg", output, [cv2.IMWRITE_JPEG_QUALITY, 91 if fast else 95])
+        if not ok:
+            raise StudioError("试穿画面编码失败。")
+        packet = bytes([int(hit)]) + encoded.tobytes()
+    end = perf_counter()
+    # Wall-clock stages include any device waits encountered at the next CPU
+    # read. No explicit CUDA synchronisation, images, or paths in diagnostics.
+    metrics = {
+        "type": "frame", "hint": engine.fit.hint,
+        "mixed": fast and engine.fit.mixed,
+        "ms": {**engine.fit.timings,
+               "codec": round(((decoded - start) + (end - inferred)) * 1000, 1),
+               "service": round((end - start) * 1000, 1)},
+    }
+    if layers:
+        metrics["layer"] = overlay.placement() if overlay is not None else None
+    return packet, metrics
 
 
 class Studio:
@@ -105,11 +130,16 @@ class Studio:
     async def catalog(self, _request):
         return web.json_response({
             "version": 1, "gpu": self.device, "busy": self.busy.locked(),
+            "liveMetrics": True, "liveLayers": True, "mesa": os.environ.get("QJ_EGL") == "mesa",
             "garments": [item.public() for item in CATALOG.values()],
             "maxBytes": MAX_BYTES, "maxSeconds": MAX_SECONDS,
         })
 
     async def live(self, ws, start):
+        fast = start.get("preview") == "fast"
+        metrics = start.get("metrics") is True
+        layers = metrics and start.get("layers") is True
+
         async def change(garment):
             item = selected(garment)
             await ws.send_json({"type": "loading", "id": item.key})
@@ -120,13 +150,18 @@ class Studio:
         while not ws.closed:
             msg = await ws.receive(timeout=90)
             if msg.type == WSMsgType.BINARY:
-                reply = await self.run(infer_jpeg, self.engine, msg.data)
+                reply, timing = await self.run(infer_jpeg, self.engine, msg.data, fast, layers)
+                if metrics:
+                    await ws.send_json(timing)
                 await ws.send_bytes(reply)
             elif msg.type == WSMsgType.TEXT:
                 data = command(msg)
-                if data.get("type") != "select":
+                if data.get("type") == "preview" and data.get("preview") in ("fast", "detail"):
+                    fast = data["preview"] == "fast"
+                elif data.get("type") == "select":
+                    await change(data.get("garment"))
+                else:
                     raise StudioError("未知的相机指令。")
-                await change(data.get("garment"))
             else:
                 break
 

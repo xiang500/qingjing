@@ -61,6 +61,7 @@ export function useRtvStudio(itemId?: number) {
   const reveal = ref(0)
   const source = shallowRef<File>()
   const sourceUrl = ref('')
+  const recordedHere = ref(false)
   const previewUrl = ref('')
   const result = shallowRef<Result>()
   const progress = shallowRef<Progress>()
@@ -205,7 +206,7 @@ export function useRtvStudio(itemId?: number) {
     result.value = undefined
   }
 
-  function setFile(file?: File) {
+  function setFile(file?: File, captured = false) {
     if (busy.value) return
     error.value = ''
     if (file && (!file.size || file.size > maxBytes.value || !/\.(mp4|mov|webm|m4v)$/i.test(file.name))) {
@@ -216,6 +217,7 @@ export function useRtvStudio(itemId?: number) {
     discardResult()
     source.value = file
     sourceUrl.value = file ? URL.createObjectURL(file) : ''
+    recordedHere.value = !!file && captured
     if (file) mode.value = 'film'
   }
 
@@ -260,7 +262,7 @@ export function useRtvStudio(itemId?: number) {
     const active = task
     if (phase.value !== 'live' || !active || !(stream instanceof MediaStream) || seconds.value) return
     if (source.value || result.value) {
-      error.value = '请先保存需要的成片，再到视频模式移除上次的原片。'
+      error.value = '请先到「视频成片」下载需要的原片和成片，再移除上次的原片。'
       return
     }
     if (typeof MediaRecorder === 'undefined') {
@@ -271,14 +273,22 @@ export function useRtvStudio(itemId?: number) {
       const mime = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find(m => MediaRecorder.isTypeSupported(m))
       if (!mime) throw new Error('不支持录制格式，请改用本机视频。')
       const recording = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 })
+      const now = new Date()
+      const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(),
+        now.getMinutes(), now.getSeconds()].map(value => String(value).padStart(2, '0')).join('')
       const parts: Blob[] = []
       recording.ondataavailable = event => { if (event.data.size) parts.push(event.data) }
       recording.onstop = () => {
-        if (task !== active || disposed || !parts.length) return
-        const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm'
-        const file = new File(parts, 'lightness-original.' + ext, { type: mime })
+        if (task !== active || disposed) return
+        if (!parts.length) {
+          error.value = '浏览器没有录到画面，请保持页面可见后再试。'
+          return
+        }
+        const actual = recording.mimeType || parts[0].type || mime
+        const ext = actual.startsWith('video/mp4') ? 'mp4' : 'webm'
+        const file = new File(parts, 'lightness-original-' + stamp + '.' + ext, { type: actual })
         stop()
-        setFile(file)
+        setFile(file, true)
       }
       recording.onerror = () => {
         recording.onstop = null
@@ -399,7 +409,7 @@ export function useRtvStudio(itemId?: number) {
     mode, phase, busy, error, device, checking, note, current, second, layout, loadingId, options,
     available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
     quality, setPreview, hint, diagnostics, copyStatus, copyStats,
-    source, sourceUrl, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
+    source, sourceUrl, recordedHere, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
     linked, linkTip, refresh, choose, link, setFile, discardResult, useMode, start, stop, record, snapshot,
   }
 }

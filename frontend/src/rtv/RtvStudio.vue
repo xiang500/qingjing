@@ -9,7 +9,7 @@ const {
   mode, phase, busy, error, device, checking, note, current, second, layout, loadingId, options,
   available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
   quality, hint, diagnostics, copyStatus,
-  source, sourceUrl, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
+  source, sourceUrl, recordedHere, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
   linked, linkTip,
 } = room
 const formats = [
@@ -28,6 +28,7 @@ const info = computed(() => {
     case 'live':
       if (seconds.value) return '录制原片中 · ' + seconds.value + ' 秒'
       if (hint.value === 'multiple') return applied.value ? '检测到多人，请保持单人居中' : '请单人居中，当前显示原片'
+      if (!applied.value && hint.value === 'mask') return '衣物轮廓异常，当前显示原片'
       if (!applied.value) return '还没识别到合适的人物，正在显示原片'
       if (hint.value === 'full') return '请后退一点，让头顶和双脚都入镜'
       return nameOf(current.value)
@@ -163,7 +164,8 @@ function drop(event: DragEvent) {
               </template>
               <button v-if="busy" class="btn-ghost" type="button" @click="room.stop">{{ shown ? '关闭相机' : '取消' }}</button>
             </div>
-            <p v-if="shown">{{ guidance }} 拖动滑块比较同一帧。</p>
+            <p v-if="seconds">请保持页面可见，录满 8 秒会自动切换到「视频成片」，届时可下载原片。</p>
+            <p v-else-if="shown">{{ guidance }} 拖动滑块比较同一帧。</p>
             <p v-else-if="!busy">开启后，镜头画面仅送到这台电脑的 RTV 服务，不录音。离开页面会关闭相机。</p>
             <details v-if="shown && device?.liveMetrics" class="metrics">
               <summary>查看耗时明细</summary>
@@ -178,6 +180,13 @@ function drop(event: DragEvent) {
             </details>
           </template>
           <template v-else>
+            <div v-if="recordedHere && source && sourceUrl" class="recorded-source line">
+              <div>
+                <b>相机原片 · {{ source.name.endsWith('.mp4') ? 'MP4' : 'WebM' }}</b>
+                <p>原片暂存在本页。刷新、离开或更换前请先下载。</p>
+              </div>
+              <a class="btn-ghost" :href="sourceUrl" :download="source.name">下载原片</a>
+            </div>
             <div v-if="activeFilm && result" class="finished">
               <div class="line">
                 <b>{{ resultTitle }}</b>
@@ -334,6 +343,9 @@ img.sample { transform: scale(1.48) translateY(-7%); }
 .file { cursor: pointer; }
 .file:focus-within, .studio-page button:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
 .filename { font-size: .8rem; flex: 1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; min-width: 5rem; }
+.recorded-source { padding: var(--space-3); background: var(--c-accent-softer); border-radius: var(--radius-sm); }
+.recorded-source b { color: var(--c-ink); font-size: .89rem; }
+.recorded-source a { flex-shrink: 0; }
 .formats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2); }
 .formats button { display: flex; justify-content: center; align-items: center; gap: var(--space-2); border: 1px solid var(--c-line); }
 .formats button[aria-pressed="true"], .piece[aria-pressed="true"] { border-color: var(--c-accent); background: var(--c-accent-softer); color: var(--c-accent-strong); }

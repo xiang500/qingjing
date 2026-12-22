@@ -15,8 +15,17 @@ from pose_maps import choose_person, extract_pose
 @dataclass
 class Layer:
     bgra: np.ndarray
-    protected: np.ndarray
+    parts: np.ndarray
+    joints: np.ndarray
     to_frame: np.ndarray
+
+
+def mesh_scale(width, height, mw, mh):
+    # ROMP/BEV projects onto a square padded to the longer camera side.
+    # RTV's 60-degree vertical GL field of view uses the framebuffer height.
+    # Account for the pixel scale on both axes, including Mesa size rounding.
+    side = max(width, height)
+    return side * mw / (width * mh), side / height
 
 
 class Fitting:
@@ -78,9 +87,12 @@ class Fitting:
         if self.mesh_size != (mw, mh):
             self.body.flat_render = None
             self.mesh_size = (mw, mh)
-        vertices = params["verts"][index] + params["cam_trans"][index]
-        vertices[:, 2].neg_()
-        mesh = self.body.render(vertices.detach().cpu(), height=mh, width=mw)
+        # Scale camera coordinates including translation, leaving the original
+        # SMPL result, depth ordering and the renderer's texture map untouched.
+        vertices = (params["verts"][index] + params["cam_trans"][index]).detach().cpu().numpy()
+        sx, sy = mesh_scale(width, height, mw, mh)
+        vertices *= np.asarray([sx, sy, -1.], dtype=vertices.dtype)
+        mesh = self.body.render(vertices, height=mh, width=mw)
         if (mw, mh) != (width, height):
             rx, ry = width / mw, height / mh
             transform = transform @ np.array([[rx, 0, .5 * (rx - 1)],
@@ -129,7 +141,7 @@ class Fitting:
         if params is None:
             self.timings["body"] = round((perf_counter() - start) * 1000, 1)
             return None
-        poses = params["pj2d_org"][:, :16, :2].detach().cpu().numpy()
+        poses = params["pj2d_org"][:, :22, :2].detach().cpu().numpy()
         choice = choose_person(poses, width, height, self.anchor)
         after_body = perf_counter()
         self.timings["body"] = round((after_body - start) * 1000, 1)
@@ -156,10 +168,11 @@ class Fitting:
         if transform is None:
             return None
         self.anchor = anchor
-        features, protected = pose.crop(transform, self.size, self.seq)
+        features, parts = pose.crop(transform, self.size, self.seq)
+        local_joints = joints @ transform[:, :2].T + transform[:, 2]
         mesh = self._mesh(params, index, width, height, transform, fast)
         after_mesh = perf_counter()
         self.timings["mesh"] = round((after_mesh - after_map) * 1000, 1)
         bgra = self._generate(mesh, features, fast)
         self.timings["garment"] = round((perf_counter() - after_mesh) * 1000, 1)
-        return Layer(bgra, protected, cv2.invertAffineTransform(transform))
+        return Layer(bgra, parts, local_joints, cv2.invertAffineTransform(transform))

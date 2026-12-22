@@ -18,8 +18,6 @@ _SSDP[[20, 22]] = (0, 255, 255)
 _SSDP[3] = (0, 255, 0)
 _TORSO_LEGS = np.zeros(256, bool)
 _TORSO_LEGS[[1, 2, *range(5, 15)]] = True
-_FOREGROUND = np.zeros(256, np.uint8)
-_FOREGROUND[[3, 4, 23, 24]] = 255  # hands and head in the current frame
 
 
 def choose_person(joints, width, height, previous):
@@ -72,8 +70,9 @@ class PoseMap:
         local[:, 2] += local[:, :2] @ self.origin
         features = cv2.warpAffine(self.features, local, size,
                                   flags=cv2.INTER_NEAREST if sequence else cv2.INTER_LINEAR)
-        protected = cv2.warpAffine(cv2.LUT(self.labels, _FOREGROUND), local, size, flags=cv2.INTER_NEAREST)
-        return features, protected
+        # Preserve the part IDs for person-bound masking and hand/head occlusion.
+        parts = cv2.warpAffine(self.labels, local, size, flags=cv2.INTER_NEAREST)
+        return features, parts
 
 
 def extract_pose(predictor, raw, joints, sequence):

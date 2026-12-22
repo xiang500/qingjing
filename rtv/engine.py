@@ -10,6 +10,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
+from garment_mask import garment_matte
 from registry import SOURCE, WEIGHTS, Garment, StudioError
 from rtv_frame import Fitting, Layer
 
@@ -190,9 +191,9 @@ class Engine:
         matte = cv2.GaussianBlur(cv2.LUT(edge, EDGE), (3, 3), .56)
         if export:
             matte = self._stabilize(raw, layer, matte)
-        # Only current-frame head and hand pixels can occlude the generated fabric.
-        protected = cv2.GaussianBlur(cv2.erode(layer.protected, KERNEL), (5, 5), .8)
-        matte = cv2.min(matte, cv2.bitwise_not(protected))
+        matte = garment_matte(layer, matte, self.item)
+        if matte is None:
+            return None
         x, y, w, h = cv2.boundingRect(matte)
         if not w or not h:
             return None
@@ -243,6 +244,8 @@ class Engine:
         output = self._cutout(original, raw, layer, export) if layer is not None else None
         self.fit.timings["blend"] = round((perf_counter() - start) * 1000, 1)
         if output is None:
+            if layer is not None and not self.fit.hint:
+                self.fit.hint = "mask"
             self.last_gray = self.last_mask = None
             self.missing += 1
             if layer is not None and fast and self.fit.mixed and self.missing >= 2:

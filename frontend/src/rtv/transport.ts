@@ -51,7 +51,7 @@ export interface LayerBox {
 export interface FrameMetrics {
   type: 'frame'
   layer?: LayerBox | null
-  hint: '' | 'multiple' | 'full'
+  hint: '' | 'multiple' | 'full' | 'mask'
   mixed: boolean
   ms: {
     body: number

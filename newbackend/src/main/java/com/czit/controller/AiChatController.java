@@ -5,6 +5,7 @@ import com.czit.ai.LlmClient;
 import com.czit.ai.LlmRouter;
 import com.czit.ai.OutfitAgent;
 import com.czit.ai.OutfitKnowledge;
+import com.czit.ai.WardrobeStylist;
 import com.czit.ai.tool.AgentToolRegistry;
 import com.czit.common.BizException;
 import com.czit.common.Result;
@@ -51,6 +52,7 @@ public class AiChatController {
 
     private final ChatService chatService;
     private final OutfitAgent outfitAgent;
+    private final WardrobeStylist stylist;
     private final LlmRouter llmRouter;
     private final AgentToolRegistry toolRegistry;
     private final OutfitKnowledge knowledge;
@@ -63,6 +65,7 @@ public class AiChatController {
 
     public AiChatController(ChatService chatService,
                             OutfitAgent outfitAgent,
+                            WardrobeStylist stylist,
                             LlmRouter llmRouter,
                             AgentToolRegistry toolRegistry,
                             OutfitKnowledge knowledge,
@@ -71,6 +74,7 @@ public class AiChatController {
                             ObjectMapper objectMapper) {
         this.chatService = chatService;
         this.outfitAgent = outfitAgent;
+        this.stylist = stylist;
         this.llmRouter = llmRouter;
         this.toolRegistry = toolRegistry;
         this.knowledge = knowledge;
@@ -79,7 +83,8 @@ public class AiChatController {
         this.aiHeartbeat = aiHeartbeat;
     }
 
-    public record ChatRequest(Long sessionId, String message, String scene, Boolean offline, UUID requestId) {
+    public record ChatRequest(Long sessionId, String message, String scene, Boolean offline, UUID requestId,
+                              WardrobeStylist.Adjustment adjustment) {
     }
 
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -155,7 +160,7 @@ public class AiChatController {
             if (closed.get()) return;
             ChatSession session = chatService.ensureSession(userId, request.sessionId(), request.scene(), question);
             sessionId = session.getId();
-            List<Map<String, Object>> history = chatService.history(sessionId, 8);
+            List<Map<String, Object>> history = request.adjustment() == null ? chatService.history(sessionId, 8) : List.of();
             chatService.append(sessionId, "user", question, null, null);
 
             boolean remote = llmRouter.isRemote() && !Boolean.TRUE.equals(request.offline());
@@ -175,13 +180,17 @@ public class AiChatController {
 
             OutfitAgent.Result result;
             try {
-                result = outfitAgent.run(client, userId, question, history, listener);
+                result = request.adjustment() == null
+                        ? outfitAgent.run(client, userId, question, history, listener)
+                        : stylist.adjust(userId, request.adjustment(), remote ? client : null, listener);
             } catch (LlmClient.LlmException ex) {
                 if (!remote || !partial.isEmpty() || closed.get() || Thread.currentThread().isInterrupted()) throw ex;
                 log.warn("在线模型未开始输出，当前请求使用本地搭配策略: {}", ex.getMessage());
                 emitMeta(emitter, sessionId, llmRouter.offlineDescription());
                 listener.status("fallback", "在线顾问暂不可用，已切换到本地搭配策略");
-                result = outfitAgent.run(llmRouter.offline(), userId, question, history, listener);
+                result = request.adjustment() == null
+                        ? outfitAgent.run(llmRouter.offline(), userId, question, history, listener)
+                        : stylist.adjust(userId, request.adjustment(), null, listener);
             }
 
             if (closed.get()) throw new ClientGoneException();

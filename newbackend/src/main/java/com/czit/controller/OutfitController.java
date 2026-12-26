@@ -33,6 +33,11 @@ public class OutfitController {
         return Result.ok(outfitService.create(request));
     }
 
+    @PostMapping("/wear")
+    public Result wear(@RequestBody OutfitService.SaveOutfitRequest request) {
+        return Result.ok(outfitService.wear(request));
+    }
+
     @DeleteMapping("/{id}")
     public Result delete(@PathVariable long id) {
         outfitService.delete(id);

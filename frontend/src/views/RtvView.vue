@@ -8,7 +8,8 @@ import RtvStudio from '@/rtv/RtvStudio.vue'
 const route = useRoute()
 const auth = useAuthStore()
 const item = computed(() => itemNumber(route.query.item))
-const session = computed(() => [auth.user?.id, item.value, itemNumber(route.query.recommendation)].join('-'))
+const session = computed(() => [auth.user?.id, item.value, route.query.ids, route.query.draft,
+  itemNumber(route.query.recommendation)].join('-'))
 </script>
 
 <template>

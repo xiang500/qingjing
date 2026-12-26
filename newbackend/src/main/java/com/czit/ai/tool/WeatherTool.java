@@ -14,8 +14,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 天气工具：优先调用免 Key 的 Open-Meteo；网络不可用时按月份回退到季节气候值。
@@ -41,6 +44,13 @@ public class WeatherTool implements AgentTool {
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private record Reading(Map<String, Object> data, long expiresAt) {}
+    // 只缓存内置城市的公共天气，衣橱与用户偏好绝不进缓存。
+    private final Map<String, Reading> readings = new ConcurrentHashMap<>();
+
+    public List<String> cities() {
+        return CITIES.keySet().stream().sorted().toList();
+    }
 
     public WeatherTool(ObjectMapper objectMapper, AiProperties properties) {
         this.objectMapper = objectMapper;
@@ -71,10 +81,19 @@ public class WeatherTool implements AgentTool {
     }
 
     @Override
-    public Object execute(Map<String, Object> arguments) {
+    public Map<String, Object> execute(Map<String, Object> arguments) {
         String city = String.valueOf(arguments.getOrDefault("city", "上海")).trim();
         double[] coordinate = CITIES.get(city);
         if (coordinate == null) return fallback(city);
+        Reading cached = readings.get(city);
+        if (cached != null && cached.expiresAt() > System.currentTimeMillis()) return cached.data();
+        Map<String, Object> data = Map.copyOf(fetch(city, coordinate));
+        long ttl = Boolean.TRUE.equals(data.get("estimate")) ? 60_000L : 900_000L;
+        readings.put(city, new Reading(data, System.currentTimeMillis() + ttl));
+        return data;
+    }
+
+    private Map<String, Object> fetch(String city, double[] coordinate) {
         try {
             String url = String.format(java.util.Locale.ROOT,
                     "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
@@ -111,7 +130,7 @@ public class WeatherTool implements AgentTool {
     }
 
     private Map<String, Object> fallback(String city) {
-        int month = LocalDate.now().getMonthValue();
+        int month = LocalDate.now(ZoneId.of("Asia/Shanghai")).getMonthValue();
         int[] monthly = {5, 7, 11, 17, 22, 26, 30, 30, 26, 21, 15, 9};
         int temperature = monthly[month - 1];
         Map<String, Object> result = new LinkedHashMap<>();

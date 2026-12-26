@@ -7,7 +7,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
 import ThinkingTrace from '@/components/ai/ThinkingTrace.vue'
 import RecommendationCard from '@/components/ai/RecommendationCard.vue'
-import type { ChatSession } from '@/types/ai'
+import type { ChatSession, LookAdjustment } from '@/types/ai'
 
 const store = useAssistantStore()
 const auth = useAuthStore()
@@ -52,7 +52,7 @@ watch(
   },
 )
 
-async function submit(text?: string) {
+async function submit(text?: string, adjustment?: LookAdjustment) {
   const content = (text ?? draft.value).trim()
   if (!content || sending.value || loadingHistory.value) {
     return
@@ -61,8 +61,8 @@ async function submit(text?: string) {
     ElMessage.info('请先在右上角登录，登录后 AI 才能读取你的衣橱')
     return
   }
-  draft.value = ''
-  await store.send(content)
+  if (text == null) draft.value = ''
+  await store.send(content, false, adjustment)
 }
 
 function useSuggestion(text: string) {
@@ -334,6 +334,8 @@ onMounted(async () => {
                     <RecommendationCard
                       v-if="message.recommendation"
                       :recommendation="message.recommendation"
+                      :busy="sending || loadingHistory"
+                      @adjust="submit"
                       @retry="submit('换一套思路，给我另一个搭配')"
                     />
                   </div>

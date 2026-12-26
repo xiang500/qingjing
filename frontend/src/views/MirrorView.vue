@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { fetchClothingByIds, fetchClothingPage, fetchOutfits } from '@/api/clothing'
 import { adoptRecommendation, streamChat } from '@/api/ai'
-import { createOutfit } from '@/api/outfit'
+import OutfitActions from '@/components/styling/OutfitActions.vue'
+import { lookIds, rememberLayer, restoreLayer, sameLook, type BoardLayer } from '@/utils/look'
 import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
@@ -15,9 +16,10 @@ import StyleBoard from '@/components/styling/StyleBoard.vue'
 import { evaluatePalette } from '@/utils/palette'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
-import { pickRtvItem } from '@/rtv/binding'
+import { itemNumber, pickRtvItem } from '@/rtv/binding'
 
 const route = useRoute()
+const router = useRouter()
 const theme = useThemeStore()
 const auth = useAuthStore()
 
@@ -38,7 +40,7 @@ const CUSTOM_TYPES = [
   { value: 'BOTTOM', label: '裤装 / 裙子' },
 ] as const
 
-const customGarment = ref<{ url: string; category: string; name: string } | null>(null)
+const customGarment = ref<BoardLayer | null>(null)
 const customType = ref<'TOP' | 'DRESS' | 'BOTTOM'>('TOP')
 const pendingImage = ref('')
 const pendingName = ref('')
@@ -53,9 +55,10 @@ let reviewAbort: AbortController | null = null
 
 const currentOutfit = computed(() => [...selected.values()])
 const cameraItem = computed(() => pickRtvItem(currentOutfit.value, auth.user?.id))
-const cameraRecommendation = computed(() => cameraItem.value && parseIds(route.query.ids).includes(cameraItem.value.id)
-  ? route.query.recommendation : undefined)
-const aiOutfit = computed(() => outfits.value[0] ?? null)
+const currentIds = computed(() => currentOutfit.value.map(item => item.id))
+const matchingRecommendation = computed(() => !customGarment.value && sameLook(currentIds.value, lookIds(route.query.ids))
+  ? itemNumber(route.query.recommendation) : undefined)
+const latestOutfit = computed(() => outfits.value[0] ?? null)
 const wornCount = computed(() => currentOutfit.value.length + (customGarment.value ? 1 : 0))
 
 const grouped = computed(() => {
@@ -86,47 +89,40 @@ function toggleCategory(category: CategoryCode) {
 /** 本地点评：页面与评测脚本共用同一份实现（src/utils/palette.ts），保证结论一致 */
 const palette = computed(() => evaluatePalette(currentOutfit.value))
 
-/** 保存当前搭配为套装（写入 outfit 表，之后可在社区发布里选择） */
-const saving = ref(false)
+const look = computed(() => ({
+  name: '我的搭配 ' + new Date().toLocaleDateString('zh-CN'),
+  itemIds: currentIds.value,
+  reason: palette.value.reason,
+  score: palette.value.harmony,
+  recommendationId: matchingRecommendation.value,
+}))
 
-async function saveOutfit() {
-  if (!auth.isLoggedIn) {
-    ElMessage.info('请先在右上角登录，登录后再保存套装')
-    return
-  }
-  if (!currentOutfit.value.length) {
-    ElMessage.warning('先在画板上放几件单品，再保存套装')
-    return
-  }
-  if (customGarment.value) {
-    ElMessage.warning('上传的图片暂不支持保存到套装，请先移除再保存')
-    return
-  }
-  try {
-    const { value } = await ElMessageBox.prompt('给这套搭配起个名字', '保存套装', {
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-      inputValue: `我的搭配 ${new Date().toLocaleDateString('zh-CN')}`,
-      inputPattern: /\S+/,
-      inputErrorMessage: '名称不能为空',
-    })
-    saving.value = true
-    await createOutfit({
-      name: value.trim(),
-      itemIds: currentOutfit.value.map((item) => item.id),
-      reason: palette.value.reason,
-      score: palette.value.harmony,
-    })
-    ElMessage.success('套装已保存，可去「灵感社区」发布这套搭配')
-  } catch (err) {
-    if (err !== 'cancel' && err !== 'close') {
-      ElMessage.error(err instanceof Error ? err.message : '保存失败，请稍后重试')
-    }
-  } finally {
-    saving.value = false
-  }
+function saved(outfit: Outfit) {
+  outfits.value = [outfit, ...outfits.value.filter(row => row.id !== outfit.id)]
 }
 
+const leaving = ref(false)
+async function openTryOn() {
+  if (leaving.value || loading.value) return
+  const token = auth.token
+  const query = {
+    ids: currentIds.value.join(','),
+    recommendation: matchingRecommendation.value,
+    draft: customGarment.value ? String(Date.now()) : undefined,
+  }
+  const item = cameraItem.value?.id
+  leaving.value = true
+  try {
+    rememberLayer(query.draft ?? '', auth.user?.id, customGarment.value)
+    // 同步修改历史中的画板地址，浏览器后退与「回工作台」恢复相同组合。
+    await router.replace({ name: 'mirror', query })
+    if (token === auth.token && route.name === 'mirror') {
+      await router.push({ name: 'try-on', query: { ...query, item } })
+    }
+  } finally {
+    leaving.value = false
+  }
+}
 
 /** 把当前搭配写成一段结构化描述，既可给 AI，也方便解释 */
 function describeOutfit(): string {
@@ -230,17 +226,12 @@ function clearOutfit() {
   review.value = ''
 }
 
-async function wearAiOutfit() {
-  if (aiOutfit.value) await applyIds(aiOutfit.value.itemIds)
-}
-
-function parseIds(raw: unknown): number[] {
-  const values = Array.isArray(raw) ? raw : String(raw ?? '').split(',')
-  return Array.from(new Set(values.map(Number).filter(value => Number.isSafeInteger(value) && value > 0))).slice(0, 24)
+async function wearLatest() {
+  if (latestOutfit.value) await applyIds(latestOutfit.value.itemIds)
 }
 
 async function applyIds(raw: unknown, recommendation?: unknown): Promise<void> {
-  const ids = parseIds(raw)
+  const ids = lookIds(raw)
   const token = auth.token
   if (!ids.length || !token) return
   const seq = ++selectionSequence
@@ -383,6 +374,7 @@ async function loadData() {
   const seq = ++loadSequence
   if (!token) {
     clearBoard()
+    customGarment.value = restoreLayer(route.query.draft, auth.user?.id)
     loading.value = false
     return
   }
@@ -396,8 +388,12 @@ async function loadData() {
     if (seq !== loadSequence || token !== auth.token) return
     items.value = page.records
     outfits.value = outfitList
-    if (parseIds(route.query.ids).length) await applyIds(route.query.ids, route.query.recommendation)
-    else if (outfitList.length) await applyIds(outfitList[0].itemIds)
+    if (lookIds(route.query.ids).length) await applyIds(route.query.ids, route.query.recommendation)
+    else if (route.query.ids == null && !route.query.draft && outfitList.length) await applyIds(outfitList[0].itemIds)
+    if (seq === loadSequence && token === auth.token && route.query.draft) {
+      customGarment.value = restoreLayer(route.query.draft, auth.user?.id)
+      if (!customGarment.value) selectionNotice.value = '临时上传件已过期，请重新上传。其余衣橱单品已保留。'
+    }
   } catch (err) {
     if (seq === loadSequence) error.value = err instanceof Error ? err.message : '衣橱数据加载失败'
   } finally {
@@ -431,7 +427,7 @@ watch(() => auth.token, () => {
   void loadData()
 })
 watch(() => [route.query.ids, route.query.recommendation], () => {
-  if (route.path === '/mirror' && !loading.value) void applyIds(route.query.ids, route.query.recommendation)
+  if (route.path === '/mirror' && !loading.value && !leaving.value) void applyIds(route.query.ids, route.query.recommendation)
 })
 
 onMounted(async () => {
@@ -479,19 +475,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="flex flex-wrap items-center gap-2 lg:justify-end">
-        <button type="button" class="btn-primary" :disabled="saving" @click="saveOutfit">
-          <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M5 4h11l3 3v13H5V4Z" stroke-linejoin="round" />
-            <path d="M8 4v6h8V5M8 20v-6h8v6" stroke-linejoin="round" />
-          </svg>
-          {{ saving ? '保存中…' : '保存这套' }}
-        </button>
-        <RouterLink class="btn-ghost" :to="{ name: 'try-on', query: { item: cameraItem?.id, recommendation: cameraRecommendation } }">
+        <OutfitActions :look="look" ask-name :disabled="loading || leaving"
+          :blocked="customGarment ? '临时上传件还没有入库，先录入衣橱或移除再保存。' : undefined" @saved="saved" />
+        <button type="button" class="btn-ghost" :disabled="loading || leaving" @click="openTryOn">
           {{ cameraItem ? '查看 RTV 款式' : 'RTV 真人试穿' }}
-        </RouterLink>
+        </button>
         <button type="button" class="btn-ghost" @click="clearOutfit">清空画板</button>
-        <button type="button" class="btn-ghost" :disabled="!aiOutfit" @click="wearAiOutfit">
-          一键穿上 AI 套装
+        <button type="button" class="btn-ghost" :disabled="!latestOutfit" @click="wearLatest">
+          穿上最近保存的套装
         </button>
       </div>
     </section>
@@ -641,27 +632,27 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
-      <!-- ============ 右栏：AI 套装 / 上传 / 单品选择器 ============ -->
+      <!-- ============ 右栏：最近保存 / 上传 / 单品选择器 ============ -->
       <aside class="order-2 space-y-4 lg:order-1">
-        <!-- AI 套装 -->
-        <section v-if="aiOutfit" class="glass-soft p-5">
+        <!-- 最近保存的套装 -->
+        <section v-if="latestOutfit" class="glass-soft p-5">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.28em] text-mist-500">
             <span class="inline-flex items-center gap-2">
               <span class="size-1.5 rounded-full bg-gold-300" />
-              AI Look · 推荐套装
+              最近保存
             </span>
             <span
-              v-if="aiOutfit.score"
+              v-if="latestOutfit.score"
               class="rounded-full border border-gold-300/30 bg-gold-300/10 px-2 py-0.5 text-[10px] tracking-normal text-gold-200"
             >
-              契合度 {{ aiOutfit.score }}
+              契合度 {{ latestOutfit.score }}
             </span>
           </div>
-          <h2 class="display mt-2 text-xl text-mist-100">{{ aiOutfit.name }}</h2>
-          <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-mist-400">{{ aiOutfit.aiReason }}</p>
+          <h2 class="display mt-2 text-xl text-mist-100">{{ latestOutfit.name }}</h2>
+          <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-mist-400">{{ latestOutfit.aiReason }}</p>
           <div class="mt-3 flex flex-wrap gap-1.5">
             <span
-              v-for="name in aiOutfit.itemNames"
+              v-for="name in latestOutfit.itemNames"
               :key="name"
               class="rounded-md border border-ink-700/60 bg-ink-850/30 px-2 py-0.5 text-[10px] text-mist-300"
             >
@@ -669,7 +660,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="mt-4 flex gap-2">
-            <button type="button" class="btn-primary flex-1 !py-2 !text-xs" @click="wearAiOutfit">
+            <button type="button" class="btn-primary flex-1 !py-2 !text-xs" @click="wearLatest">
               穿上这套
             </button>
             <button type="button" class="btn-ghost !py-2 !text-xs" @click="clearOutfit">清空</button>

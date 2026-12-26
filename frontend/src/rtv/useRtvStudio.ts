@@ -4,7 +4,7 @@ import { adoptRecommendation } from '@/api/ai'
 import { fetchClothingDetail } from '@/api/clothing'
 import { useAuthStore } from '@/stores/auth'
 import type { Clothing } from '@/types/clothing'
-import { binding, canLinkRtv, itemNumber, saveBinding } from './binding'
+import { binding, canLinkRtv, fittedPiece, itemNumber, saveBinding, type FittedPiece } from './binding'
 import { catalog, channel, type Device, type FilmInfo, type FrameMetrics, type Layout, type Preview, type Progress } from './transport'
 import { live } from './camera'
 import { measurementText, type Measurement } from './preview'
@@ -16,6 +16,7 @@ interface Result {
   filename: string
   layout: Layout
   info: FilmInfo
+  pieces: FittedPiece[]
 }
 
 function message(error: unknown) {
@@ -64,6 +65,7 @@ export function useRtvStudio(itemId?: number) {
   const recordedHere = ref(false)
   const previewUrl = ref('')
   const result = shallowRef<Result>()
+  const lastLive = shallowRef<FittedPiece>()
   const progress = shallowRef<Progress>()
   const fraction = ref(0)
   const seconds = ref(0)
@@ -99,6 +101,7 @@ export function useRtvStudio(itemId?: number) {
       device.value = info
       const match = info.garments.find(g => g.custom && g.ready && g.id === linked.value)
       current.value = match?.id ?? available.value.find(g => g.id === current.value)?.id ?? available.value[0]?.id ?? ''
+      lastLive.value = undefined
       second.value = alternatives.value[0]?.id ?? ''
       if (!info.gpu) note.value = '推理服务已连接，但没有可用的 CUDA 显卡。'
       else if (!available.value.length) note.value = '没有就绪的衣物，请在推理电脑上准备权重。'
@@ -144,6 +147,7 @@ export function useRtvStudio(itemId?: number) {
     if (!unlink && !selected.value?.custom) return
     try {
       saveBinding(auth.user.id, target.value, unlink ? undefined : selected.value)
+      lastLive.value = undefined
       linked.value = unlink ? '' : current.value
       linkTip.value = unlink ? '已解除本机关联。' : '已在本机为这件衣物记住专属权重。'
     } catch {
@@ -155,6 +159,8 @@ export function useRtvStudio(itemId?: number) {
     const rec = itemNumber(route.query.recommendation)
     if (reported || !rec || !itemId || !auth.user || !target.value || linked.value !== id ||
         !options.value.some(g => g.id === id && g.custom)) return
+    const saved = binding(auth.user.id, itemId)
+    if (saved?.id !== id || saved.created !== target.value.createdAt) return
     reported = true
     void adoptRecommendation(rec, 'TRY_ON', itemId).catch(() => { reported = false })
   }
@@ -192,6 +198,7 @@ export function useRtvStudio(itemId?: number) {
     const previous = current.value
     clearStats()
     current.value = id
+    lastLive.value = undefined
     if (second.value === id || !second.value) second.value = previous || alternatives.value[0]?.id || ''
     applied.value = false
     if (phase.value === 'live') {
@@ -337,6 +344,7 @@ export function useRtvStudio(itemId?: number) {
     }
     try {
       if (mode.value === 'live') {
+        lastLive.value = undefined
         if (!camera.value || !original.value || !output.value) throw new Error('预览画面未就绪。')
         const socket = channel(active.signal, {
           type: 'live', garment: first, preview: previewMode(), metrics: !!device.value?.liveMetrics,
@@ -359,7 +367,10 @@ export function useRtvStudio(itemId?: number) {
             hint.value = framing
             if (stats) measurement.value = stats
             applied.value = hit
-            if (hit) onApplied(id)
+            if (hit && id === current.value) {
+              if (lastLive.value?.id !== id) lastLive.value = fittedPiece(auth.user?.id, options.value, id, true)
+              onApplied(id)
+            }
           },
         })
       } else if (file) {
@@ -377,6 +388,7 @@ export function useRtvStudio(itemId?: number) {
         discardResult()
         result.value = {
           url: URL.createObjectURL(film.blob), info: film.info, layout: kind,
+          pieces: film.info.stats.map(s => fittedPiece(auth.user?.id, options.value, s.id, s.applied > 0)),
           filename: 'lightness-' + kind + '-' + film.info.stats.map(s => s.id).join('-') + '.mp4',
         }
         for (const item of film.info.stats) if (item.applied) onApplied(item.id)
@@ -410,6 +422,6 @@ export function useRtvStudio(itemId?: number) {
     available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
     quality, setPreview, hint, diagnostics, copyStatus, copyStats,
     source, sourceUrl, recordedHere, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
-    linked, linkTip, refresh, choose, link, setFile, discardResult, useMode, start, stop, record, snapshot,
+    linked, linkTip, lastLive, refresh, choose, link, setFile, discardResult, useMode, start, stop, record, snapshot,
   }
 }

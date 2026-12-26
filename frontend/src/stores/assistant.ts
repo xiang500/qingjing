@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { cancelChatTurn, fetchAiStatus, fetchChatMessages, fetchChatSessions, renameChatSession, streamChat } from '@/api/ai'
-import type { ChatMessage, ChatSession, ThinkingStep } from '@/types/ai'
+import type { ChatMessage, ChatSession, LookAdjustment, ThinkingStep } from '@/types/ai'
 
 function token(): string | null {
   try {
@@ -35,6 +35,7 @@ export const useAssistantStore = defineStore('assistant', () => {
   let sessionsSequence = 0
   let statusSequence = 0
   let accountGeneration = 0
+  let lastAdjustment: LookAdjustment | undefined
 
   const hasMessages = computed(() => messages.value.length > 0)
   const lastUserMessage = computed(() => {
@@ -69,6 +70,7 @@ export const useAssistantStore = defineStore('assistant', () => {
 
   async function openSession(id: number) {
     stop(false)
+    lastAdjustment = undefined
     const seq = ++historySequence
     sessionId.value = id
     loadingHistory.value = true
@@ -87,6 +89,7 @@ export const useAssistantStore = defineStore('assistant', () => {
 
   function newSession() {
     stop(false)
+    lastAdjustment = undefined
     historySequence++
     loadingHistory.value = false
     sessionId.value = undefined
@@ -95,9 +98,10 @@ export const useAssistantStore = defineStore('assistant', () => {
     error.value = ''
   }
 
-  async function send(text: string, offline = false) {
+  async function send(text: string, offline = false, adjustment?: LookAdjustment) {
     const question = text.trim()
     if (!question || sending.value || loadingHistory.value) return
+    lastAdjustment = adjustment
     error.value = ''
     steps.value = []
     statusSequence++
@@ -122,7 +126,8 @@ export const useAssistantStore = defineStore('assistant', () => {
 
     try {
       await streamChat(
-        { message: question, sessionId: sessionId.value, scene: 'WARDROBE', requestId: turn.requestId, ...(offline && { offline: true }) },
+        { message: question, sessionId: sessionId.value, scene: 'WARDROBE', requestId: turn.requestId,
+          adjustment, ...(offline && { offline: true }) },
         {
           onMeta: (meta) => {
             if (!current()) return
@@ -170,7 +175,7 @@ export const useAssistantStore = defineStore('assistant', () => {
   }
 
   async function retry(offline = false) {
-    if (lastUserMessage.value && !sending.value) await send(lastUserMessage.value, offline)
+    if (lastUserMessage.value && !sending.value) await send(lastUserMessage.value, offline, lastAdjustment)
   }
 
   async function renameSession(id: number, title: string) {

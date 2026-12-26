@@ -8,6 +8,18 @@ export interface SaveOutfitPayload {
   season?: string
   reason?: string
   score?: number
+  recommendationId?: number
+}
+
+export interface WearResult {
+  outfit: Outfit
+  updatedItems: number
+  alreadyRecorded: boolean
+  date: string
+}
+
+export function wearOutfit(payload: SaveOutfitPayload) {
+  return request<WearResult>({ url: '/outfit/wear', method: 'POST', data: payload })
 }
 
 /** 保存一套搭配（工作台 / AI 推荐卡） */

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import { lookIds } from '@/utils/look'
+import { itemNumber } from './binding'
 import GarmentMark from './GarmentMark.vue'
+import RtvDecision from './RtvDecision.vue'
 import { useRtvStudio } from './useRtvStudio'
 
 const props = defineProps<{ itemId?: number }>()
@@ -10,8 +14,18 @@ const {
   available, selected, alternatives, nameOf, camera, original, output, shown, applied, fps, reveal,
   quality, hint, diagnostics, copyStatus,
   source, sourceUrl, recordedHere, previewUrl, result, progress, fraction, seconds, maxSeconds, canStart, target,
-  linked, linkTip,
+  linked, linkTip, lastLive,
 } = room
+const route = useRoute()
+const board = computed(() => {
+  const ids = lookIds(route.query.ids)
+  if (!ids.length && props.itemId) ids.push(props.itemId)
+  return { name: 'mirror', query: {
+    ids: ids.length || route.query.ids != null ? ids.join(',') : undefined,
+    recommendation: itemNumber(route.query.recommendation),
+    draft: typeof route.query.draft === 'string' ? route.query.draft : undefined,
+  } }
+})
 const formats = [
   { id: 'single', name: '单款成片' },
   { id: 'before', name: '原片对照' },
@@ -20,6 +34,10 @@ const formats = [
 const isLive = computed(() => mode.value === 'live')
 const locked = computed(() => (busy.value && phase.value !== 'live') || !!seconds.value)
 const activeFilm = computed(() => !isLive.value && !busy.value && result.value)
+const fitted = computed(() => {
+  if (!isLive.value) return activeFilm.value ? activeFilm.value.pieces : []
+  return lastLive.value && !locked.value ? [lastLive.value] : []
+})
 const info = computed(() => {
   switch (phase.value) {
     case 'connecting': return '正在连接本机'
@@ -72,7 +90,7 @@ function drop(event: DragEvent) {
         <p>实时看上身，也能用同一段动作对比两套穿搭。</p>
       </div>
       <nav class="action-row" aria-label="搭配工作台和衣橱">
-        <RouterLink class="btn-ghost" to="/mirror">搭配工作台</RouterLink>
+        <RouterLink class="btn-ghost" :to="board">{{ board.query.ids || board.query.draft ? '回到原搭配' : '搭配工作台' }}</RouterLink>
         <RouterLink class="btn-ghost" to="/">返回衣橱</RouterLink>
       </nav>
     </header>
@@ -243,6 +261,7 @@ function drop(event: DragEvent) {
           <p v-if="error" class="alert" role="alert">{{ error }}</p>
           <p v-if="note && (!isLive || (device?.gpu && selected))" role="status">{{ note }}</p>
         </div>
+        <RtvDecision v-if="fitted.length" :pieces="fitted" :linked="linked" @pick="room.choose" />
       </section>
 
       <aside class="glass wardrobe">
@@ -260,7 +279,7 @@ function drop(event: DragEvent) {
           <div class="buttons" v-if="target">
             <button v-if="selected?.custom && linked !== current" class="text-button" type="button" :disabled="busy" @click="room.link()">关联所选自有款</button>
             <button v-if="linked" class="text-button" type="button" :disabled="busy" @click="room.link(true)">解除关联</button>
-            <RouterLink class="text-button" :to="{ name: 'mirror', query: { ids: String(target.id) } }">在造型板查看单品</RouterLink>
+            <RouterLink class="text-button" :to="board">在造型板查看搭配</RouterLink>
           </div>
         </div>
 

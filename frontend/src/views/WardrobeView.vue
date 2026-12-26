@@ -15,7 +15,7 @@ import ClothingFormModal from '@/components/ClothingFormModal.vue'
 import RotatingGallery from '@/components/RotatingGallery.vue'
 import type { CategoryCode, Clothing, ClothingPayload } from '@/types/clothing'
 import type { GalleryItem } from '@/types/gallery'
-import { catalogImage } from '@/utils/image'
+import DailyLook from '@/components/ai/DailyLook.vue'
 
 const store = useWardrobeStore()
 const theme = useThemeStore()
@@ -43,24 +43,19 @@ let noticeTimer: number | undefined
 const keywordModel = ref(filters.value.keyword)
 let searchTimer: number | undefined
 
-const heroOutfit = computed(() => outfits.value[0] ?? null)
+const latestOutfit = computed(() => outfits.value[0] ?? null)
+const dailyPrompt = ref('帮我按现在的季节搭一套今天能穿的')
+const revision = ref(0)
+
+function refreshWardrobe() {
+  revision.value++
+  void store.refresh()
+}
 
 /** 当前季节在衣橱里的单品数（按后端返回的 season 编码统计） */
 const seasonCount = computed(() => {
   const code = theme.meta.key.toUpperCase()
   return items.value.filter((item) => item.season.includes(code)).length
-})
-
-/** 今日推荐套装里的单品缩略图，最多取 3 件 */
-const outfitThumbs = computed(() => {
-  if (!heroOutfit.value) {
-    return []
-  }
-  return heroOutfit.value.itemIds
-    .map((id) => items.value.find((item) => item.id === id))
-    .filter((item): item is Clothing => Boolean(item?.imageUrl))
-    .slice(0, 3)
-    .map((item) => catalogImage(item.imageUrl))
 })
 
 const yearLabel = computed(() => new Date().getFullYear())
@@ -135,6 +130,7 @@ async function handleSubmit(payload: ClothingPayload) {
   submitting.value = true
   try {
     await store.save(payload, editingItem.value?.id)
+    revision.value++
     formOpen.value = false
     flash(editingItem.value ? '单品信息已更新' : '新单品已收入衣橱')
   } catch (err) {
@@ -151,6 +147,7 @@ async function confirmDelete() {
   deleting.value = true
   try {
     await store.remove(pendingDelete.value.id)
+    revision.value++
     pendingDelete.value = null
     flash('单品已从衣橱移除')
   } catch (err) {
@@ -164,7 +161,8 @@ async function handleWear(item: Clothing) {
   if (guardLogin()) {
     return
   }
-  await store.markWorn(item)
+  if (!await store.markWorn(item)) return
+  revision.value++
   flash(`已记录「${item.name}」的穿着`)
 }
 
@@ -173,6 +171,7 @@ async function handleFavorite(item: Clothing) {
     return
   }
   await store.toggleFavorite(item)
+  revision.value++
 }
 
 function resetFilters() {
@@ -231,7 +230,7 @@ onBeforeUnmount(() => {
             录入单品
           </button>
           <RouterLink
-            :to="{ path: '/assistant', query: { q: '帮我按现在的季节搭一套今天能穿的' } }"
+            :to="{ path: '/assistant', query: { q: dailyPrompt } }"
             class="btn-ghost"
           >
             让 AI 帮我搭一套
@@ -243,51 +242,10 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-stretch lg:gap-5">
-        <!-- 今日推荐：信息性内容压进下沉面板，与右侧玻璃色卡形成明暗对比 -->
-        <div class="surface-sunken order-2 flex flex-col justify-between gap-5 p-5 sm:p-6 lg:order-1">
-          <div class="min-w-0">
-            <p class="text-[10px] uppercase tracking-[0.3em] text-mist-500">Today's Pick</p>
-            <template v-if="heroOutfit">
-              <h2 class="display mt-2 text-xl text-mist-100">{{ heroOutfit.name }}</h2>
-              <p class="mt-2 max-w-[42rem] text-xs leading-[1.9] text-mist-400">{{ heroOutfit.aiReason }}</p>
-            </template>
-            <p v-else class="mt-2 text-xs leading-relaxed text-mist-500">
-              先录入几件单品，轻境会在这里给出今天的整套建议。
-            </p>
-          </div>
-
-          <div v-if="heroOutfit" class="flex flex-wrap items-center gap-3">
-            <div class="flex gap-2">
-              <span
-                v-for="(thumb, index) in outfitThumbs"
-                :key="index"
-                class="photo-tile block size-16 shrink-0 rounded-[var(--radius-sm)]"
-              >
-                <img :src="thumb" :alt="heroOutfit.itemNames[index] ?? ''" class="size-full object-contain p-2" />
-              </span>
-              <RouterLink
-                :to="{ path: '/assistant', query: { q: `参考「${heroOutfit.name}」，再帮我搭一套今天能穿的` } }"
-                class="grid size-16 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-dashed border-ink-700/70 text-mist-500 transition-colors hover:border-gold-300/60 hover:text-gold-200"
-                aria-label="让 AI 再搭一套"
-              >
-                <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-                  <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-                </svg>
-              </RouterLink>
-            </div>
-            <div class="action-row ml-auto">
-              <RouterLink
-                :to="{ path: '/mirror', query: { ids: heroOutfit.itemIds.join(',') } }"
-                class="btn-ghost"
-              >
-                查看整套造型
-              </RouterLink>
-            </div>
-          </div>
-        </div>
+        <DailyLook :revision="revision" @prompt="dailyPrompt = $event" />
 
         <!-- 季节色卡：本季配色 + 关键词 -->
-        <aside class="glass order-1 flex flex-col gap-4 p-5 sm:p-6 lg:order-2">
+        <aside class="glass flex flex-col gap-4 p-5 sm:p-6">
           <div class="flex items-start justify-between gap-3">
             <div>
               <p class="text-[10px] uppercase tracking-[0.32em] text-mist-500">Season Palette</p>
@@ -316,13 +274,13 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- ============ 区块二：衣橱一览（画廊 / 数据 / AI 推荐） ============ -->
+    <!-- ============ 区块二：衣橱一览（画廊 / 数据 / 最近保存） ============ -->
     <section v-reveal class="section-block">
       <header class="section-head">
         <div class="min-w-0">
           <span class="eyebrow">Wardrobe Overview</span>
           <h2>衣橱一览</h2>
-          <p>旋转画廊看陈列，数据概览看结构，AI 推荐看今天穿什么。</p>
+          <p>翻看衣橱、穿着数据和最近保存的搭配。</p>
         </div>
         <div class="action-row">
           <button
@@ -331,7 +289,7 @@ onBeforeUnmount(() => {
             :disabled="loading"
             aria-label="刷新衣橱"
             title="刷新衣橱"
-            @click="store.refresh()"
+            @click="refreshWardrobe"
           >
             <svg
               class="size-4"
@@ -355,25 +313,22 @@ onBeforeUnmount(() => {
 
         <StatOverview :stats="stats" :categories="categories" :loading="summaryLoading" />
 
-        <section v-if="heroOutfit" class="glass relative overflow-hidden p-5 sm:p-6">
-          <span
-            class="pointer-events-none absolute inset-y-0 left-0 w-px bg-gradient-to-b from-transparent via-gold-300/70 to-transparent"
-          />
+        <section v-if="latestOutfit" class="glass relative overflow-hidden p-5 sm:p-6">
           <header class="section-head">
             <div class="min-w-0">
-              <span class="eyebrow">AI Outfit Pick</span>
-              <h2>{{ heroOutfit.name }}</h2>
-              <p class="line-clamp-2">{{ heroOutfit.aiReason }}</p>
+              <span class="text-sm text-mist-400">最近保存</span>
+              <h2>{{ latestOutfit.name }}</h2>
+              <p class="line-clamp-2">{{ latestOutfit.aiReason }}</p>
             </div>
             <div class="action-row">
               <RouterLink
-                :to="{ path: '/mirror', query: { ids: heroOutfit.itemIds.join(',') } }"
+                :to="{ path: '/mirror', query: { ids: latestOutfit.itemIds.join(',') } }"
                 class="btn-primary"
               >
                 在工作台搭配
               </RouterLink>
               <RouterLink
-                :to="{ path: '/assistant', query: { q: `参考「${heroOutfit.name}」，再帮我搭一套今天能穿的通勤搭配` } }"
+                :to="{ path: '/assistant', query: { q: `参考「${latestOutfit.name}」，再帮我搭一套今天能穿的通勤搭配` } }"
                 class="btn-ghost"
               >
                 让 AI 再搭一套
@@ -384,10 +339,10 @@ onBeforeUnmount(() => {
             </div>
           </header>
           <div class="flex flex-wrap items-center gap-2">
-            <span v-if="heroOutfit.score != null" class="chip cursor-default text-gold-200">
-              匹配度 {{ heroOutfit.score }}
+            <span v-if="latestOutfit.score != null" class="chip cursor-default text-gold-200">
+              匹配度 {{ latestOutfit.score }}
             </span>
-            <span v-for="name in heroOutfit.itemNames" :key="name" class="chip cursor-default">
+            <span v-for="name in latestOutfit.itemNames" :key="name" class="chip cursor-default">
               {{ name }}
             </span>
           </div>

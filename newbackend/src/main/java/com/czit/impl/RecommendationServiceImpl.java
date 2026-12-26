@@ -43,6 +43,19 @@ public class RecommendationServiceImpl implements RecommendationService {
     }
 
     @Override
+    public boolean adoptSaved(Long recommendationId, List<Long> itemIds) {
+        if (recommendationId == null) return false;
+        var row = recommendationMapper.selectOne(new LambdaQueryWrapper<AiRecommendation>()
+                .eq(AiRecommendation::getId, recommendationId)
+                .eq(AiRecommendation::getUserId, UserContext.requireUserId()).last("FOR UPDATE"));
+        if (row == null) return false;
+        List<Long> original = JsonUtils.parseLongList(row.getItemIds());
+        if (original == null || original.size() != itemIds.size() || !original.containsAll(itemIds)) return false;
+        adopt(recommendationId, "SAVE", null);
+        return true;
+    }
+
+    @Override
     public void adopt(long recommendationId, String action, Long clothingId) {
         long userId = UserContext.requireUserId();
         String normalized = action == null ? "" : action.trim().toUpperCase(java.util.Locale.ROOT);

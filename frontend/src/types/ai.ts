@@ -10,6 +10,7 @@ export interface RecommendationItem {
   imageUrl?: string
   wearCount?: number
   favorite?: boolean
+  createdAt?: string
 }
 
 export interface Recommendation {
@@ -20,6 +21,30 @@ export interface Recommendation {
   items: RecommendationItem[]
   /** 后端落库的推荐记录 ID，用于统计采纳率 */
   recommendationId?: number
+  lockedIds?: number[]
+  city?: string
+  adjustmentSource?: 'online' | 'local'
+}
+
+/** 单品来源、锁定范围和自然语言偏好分开发送。 */
+export interface LookAdjustment {
+  itemIds: number[]
+  lockedIds: number[]
+  preference: string
+  occasion?: string
+  city?: string
+}
+
+export interface DailyPick {
+  date: string
+  city: string
+  cities: string[]
+  occasion: string
+  temperature: number
+  condition?: string
+  estimated: boolean
+  message: string
+  recommendation?: Recommendation | null
 }
 
 export type ChatRole = 'user' | 'assistant'

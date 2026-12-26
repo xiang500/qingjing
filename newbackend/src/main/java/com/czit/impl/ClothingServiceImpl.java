@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -100,7 +101,7 @@ public class ClothingServiceImpl implements ClothingService {
     @Override
     @Transactional
     public ClothingVO update(long id, ClothingSaveRequest request) {
-        Clothing existing = requireOwned(id);
+        Clothing existing = lockOwned(id);
         apply(existing, request);
         existing.setFavorite(Boolean.TRUE.equals(request.favorite()));
         clothingMapper.updateById(existing);
@@ -110,7 +111,7 @@ public class ClothingServiceImpl implements ClothingService {
     @Override
     @Transactional
     public ClothingVO toggleFavorite(long id) {
-        Clothing existing = requireOwned(id);
+        Clothing existing = lockOwned(id);
         existing.setFavorite(!Boolean.TRUE.equals(existing.getFavorite()));
         clothingMapper.updateById(existing);
         return toVO(existing);
@@ -120,9 +121,10 @@ public class ClothingServiceImpl implements ClothingService {
     @Transactional
     public ClothingVO markWorn(long id) {
         long userId = UserContext.requireUserId();
-        Clothing existing = requireOwned(id);
+        Clothing existing = lockOwned(id);
         int wearCount = existing.getWearCount() == null ? 0 : existing.getWearCount();
-        LocalDate today = LocalDate.now();
+        LocalDateTime now = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
+        LocalDate today = now.toLocalDate();
         existing.setWearCount(wearCount + 1);
         existing.setLastWornAt(today);
         clothingMapper.updateById(existing);
@@ -132,7 +134,7 @@ public class ClothingServiceImpl implements ClothingService {
         WearLog wearLog = new WearLog();
         wearLog.setUserId(userId);
         wearLog.setWornDate(today);
-        wearLog.setCreatedAt(LocalDateTime.now());
+        wearLog.setCreatedAt(now);
         wearLogMapper.insert(wearLog);
 
         return toVO(existing);
@@ -216,6 +218,14 @@ public class ClothingServiceImpl implements ClothingService {
         var byId = new java.util.HashMap<Long, Clothing>();
         findOwnedByIds(ids).forEach(item -> byId.put(item.getId(), item));
         return ids.stream().distinct().filter(byId::containsKey).map(byId::get).map(this::toVO).toList();
+    }
+
+    // 单品更新也先锁行，避免并发修改收藏或资料时把整套穿着的计数覆盖回旧值。
+    private Clothing lockOwned(long id) {
+        Clothing row = clothingMapper.selectOne(new LambdaQueryWrapper<Clothing>()
+                .eq(Clothing::getId, id).eq(Clothing::getUserId, UserContext.requireUserId()).last("FOR UPDATE"));
+        if (row == null) throw new BizException(ErrorCode.NOT_FOUND, "单品不存在或已删除");
+        return row;
     }
 
     private Clothing requireOwned(long id) {

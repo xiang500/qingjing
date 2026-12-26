@@ -51,6 +51,8 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
   const loading = ref(false)
   const summaryLoading = ref(false)
   const error = ref('')
+  let listSequence = 0
+  let summarySequence = 0
 
   const filters = reactive<Filters>({
     category: '',
@@ -68,6 +70,7 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
   const isEmpty = computed(() => !loading.value && items.value.length === 0)
 
   async function loadList() {
+    const sequence = ++listSequence
     loading.value = true
     error.value = ''
     try {
@@ -79,6 +82,7 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
         page: filters.page,
         size: filters.size,
       })
+      if (sequence !== listSequence) return
       items.value = page.records
       total.value = page.total
       pages.value = page.pages
@@ -87,16 +91,18 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
         await loadList()
       }
     } catch (err) {
+      if (sequence !== listSequence) return
       error.value = err instanceof Error ? err.message : '衣橱加载失败'
       items.value = []
       total.value = 0
       pages.value = 0
     } finally {
-      loading.value = false
+      if (sequence === listSequence) loading.value = false
     }
   }
 
   async function loadSummary() {
+    const sequence = ++summarySequence
     summaryLoading.value = true
     try {
       const [statsData, categoryData, outfitData] = await Promise.all([
@@ -104,13 +110,14 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
         fetchCategories(),
         fetchOutfits(),
       ])
+      if (sequence !== summarySequence) return
       stats.value = statsData
       categories.value = categoryData
       outfits.value = outfitData
     } catch {
       // 概览失败不阻塞主列表，静默降级
     } finally {
-      summaryLoading.value = false
+      if (sequence === summarySequence) summaryLoading.value = false
     }
   }
 
@@ -125,6 +132,8 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
 
   /** 清空所有用户数据（退出登录 / 切换账号时调用） */
   function reset() {
+    listSequence++
+    summarySequence++
     items.value = []
     stats.value = null
     outfits.value = []
@@ -202,8 +211,10 @@ export const useWardrobeStore = defineStore('wardrobe', () => {
         target.lastWornAt = updated.lastWornAt
       }
       await loadSummary()
+      return true
     } catch (err) {
       error.value = err instanceof Error ? err.message : '记录失败'
+      return false
     }
   }
 

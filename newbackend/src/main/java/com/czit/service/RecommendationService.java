@@ -19,5 +19,8 @@ public interface RecommendationService {
     /** VIEW 仅记录查看。TRY_ON 附带实际试穿的单品 ID。SAVE 在套装保存成功后记录。 */
     void adopt(long recommendationId, String action, Long clothingId);
 
+    /** 只有整套与推荐一致才计入保存，局部改动后的旧推荐不计入。 */
+    boolean adoptSaved(Long recommendationId, List<Long> itemIds);
+
     AdoptionStats stats(long userId);
 }

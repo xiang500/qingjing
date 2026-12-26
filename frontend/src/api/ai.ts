@@ -1,5 +1,10 @@
 import { readEventStream } from '@/utils/sse'
-import type { ChatMessage, ChatMeta, ChatSession, Recommendation, StreamHandlers } from '@/types/ai'
+import type { ChatMessage, ChatMeta, ChatSession, DailyPick, LookAdjustment, Recommendation, StreamHandlers } from '@/types/ai'
+import { request } from './http'
+
+export function fetchDailyPick(city: string, occasion: string, signal: AbortSignal) {
+  return request<DailyPick>({ url: '/recommendations/today', method: 'GET', params: { city, occasion }, signal })
+}
 
 function userIdHeader(): Record<string, string> {
   const token = localStorage.getItem('qj.token')
@@ -77,6 +82,7 @@ export async function renameChatSession(id: number, title: string): Promise<void
 
 export interface StreamChatPayload {
   message: string
+  adjustment?: LookAdjustment
   sessionId?: number
   scene?: string
   offline?: boolean

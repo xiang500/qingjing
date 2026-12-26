@@ -10,6 +10,7 @@ import { useWardrobeStore } from '@/stores/wardrobe'
 import { useCommunityStore } from '@/stores/community'
 import { useAssistantStore } from '@/stores/assistant'
 import { SEASON_AUTOPLAY_MS } from '@/theme/seasons'
+import { rememberLayer } from '@/utils/look'
 
 const route = useRoute()
 const router = useRouter()
@@ -49,6 +50,7 @@ watch(
     if (token === previous) {
       return
     }
+    rememberLayer('', undefined, null)
     if (token) {
       if (previous) {
         wardrobe.reset()

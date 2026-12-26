@@ -197,17 +197,7 @@ public class OutfitAgent {
             Clothing item = indexed.get(id);
             if (item == null || item.getUserId() == null || item.getUserId() != userId) return null;
             if (item.getCategory() == null || !categories.add(item.getCategory())) continue;
-            Map<String, Object> view = new LinkedHashMap<>();
-            view.put("id", id);
-            view.put("name", item.getName());
-            view.put("category", item.getCategory());
-            view.put("categoryLabel", ClothingCategory.labelOf(item.getCategory()));
-            view.put("color", item.getColor());
-            view.put("colorHex", item.getColorHex());
-            view.put("imageUrl", item.getImageUrl());
-            view.put("wearCount", item.getWearCount());
-            view.put("favorite", item.getFavorite());
-            items.add(view);
+            items.add(itemView(item));
         }
         boolean dress = categories.contains("DRESS");
         boolean separates = categories.contains("TOP") && categories.contains("BOTTOM");
@@ -223,7 +213,24 @@ public class OutfitAgent {
         return recommendation;
     }
 
-    private Map<String, Object> arguments(String raw) throws Exception {
+    static Map<String, Object> itemView(Clothing item) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", item.getId());
+        view.put("name", item.getName());
+        view.put("category", item.getCategory());
+        view.put("categoryLabel", ClothingCategory.labelOf(item.getCategory()));
+        view.put("color", item.getColor());
+        view.put("colorHex", item.getColorHex());
+        view.put("imageUrl", item.getImageUrl());
+        view.put("wearCount", item.getWearCount());
+        view.put("favorite", item.getFavorite());
+        if (item.getCreatedAt() != null) {
+            view.put("createdAt", java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(item.getCreatedAt()));
+        }
+        return view;
+    }
+
+    Map<String, Object> arguments(String raw) throws Exception {
         if (raw == null || raw.isBlank()) return Map.of();
         if (raw.length() > 12_000) throw new IllegalArgumentException("Tool arguments exceed limit");
         Map<String, Object> parsed = json.readValue(raw, new TypeReference<Map<String, Object>>() {});

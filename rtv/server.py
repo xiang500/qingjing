@@ -96,8 +96,12 @@ def infer_jpeg(engine: Engine, payload: bytes, fast: bool, layers: bool):
     end = perf_counter()
     # Wall-clock stages include any device waits encountered at the next CPU
     # read. No explicit CUDA synchronisation, images, or paths in diagnostics.
+    pipeline = "standard"
+    if fast and engine.fit.seq:
+        pipeline = ("parallel" if engine.fit.mesa else "crop") if engine.fit.live_sequence else "baseline"
     metrics = {
         "type": "frame", "hint": engine.fit.hint,
+        "pipeline": pipeline,
         "mixed": fast and engine.fit.mixed,
         "ms": {**engine.fit.timings,
                "codec": round(((decoded - start) + (end - inferred)) * 1000, 1),

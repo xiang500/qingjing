@@ -110,7 +110,10 @@ export async function live(socket: Channel, first: string, signal: AbortSignal, 
         continue
       }
       if (!stream.active) throw new Error('摄像头已断开，请重新打开。')
-      const exposure = input.getVideoPlaybackQuality?.().totalVideoFrames || input.currentTime
+      // The video element keeps counting source frames while RTV is busy.
+      // currentTime is only a fallback for deduplication, never a frame counter.
+      const sourceFrames = input.getVideoPlaybackQuality?.().totalVideoFrames
+      const exposure = sourceFrames || input.currentTime
       if (input.readyState < 2 || !input.videoWidth || !input.videoHeight || exposure === lastFrame) {
         if (performance.now() - lastMotion > 7000) throw new Error('相机画面已停止，请重新打开。')
         await new Promise(resolve => window.setTimeout(resolve, 8))
@@ -171,7 +174,7 @@ export async function live(socket: Channel, first: string, signal: AbortSignal, 
           } else {
             right.drawImage(image ?? sample, 0, 0, sw, sh)
           }
-          const exposureTimes = { start: started, sent, received, bytes: packet.byteLength }
+          const exposureTimes = { start: started, sent, received, bytes: packet.byteLength, sourceFrames }
           const { fps, measurement } = meter.display(!!image, exposureTimes, profile, w, h, metrics)
           view.displayed(key, !!image, fps, metrics?.hint ?? '', measurement)
         } finally {

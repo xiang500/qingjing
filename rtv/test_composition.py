@@ -1,11 +1,83 @@
 """Synthetic regression cases for the shared preview and export compositor."""
 import unittest
+from threading import Event, get_ident
+from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 
 from engine import Engine
+from pose_maps import PoseMap, _SSDP, extract_pose, person_strip
 from registry import CATALOG
-from rtv_frame import Layer, mesh_scale
+from rtv_frame import Fitting, Layer, mesh_scale
+
+
+class FullBodyPreviewTest(unittest.TestCase):
+    def setUp(self):
+        self.frame = np.zeros((448, 800, 3), np.uint8)
+        self.joints = np.full((22, 2), [450, 190], np.float32)
+        self.joints[20:22, 0] = [335, 565]
+
+    def test_crop_and_restore_subject_coordinates(self):
+        left, right = person_strip(self.joints, 800, 448)
+        self.assertEqual((left, right), (226, 674))
+        pose = PoseMap((42, 7), np.ones((10, 10), np.uint8), None)
+        with patch("pose_maps._detect", return_value=(pose, False)) as detect:
+            result, many = extract_pose(None, self.frame, self.joints, True, single_full=True)
+            view, joints = detect.call_args.args[1:3]
+            self.assertEqual(view.shape, (448, 448, 3))
+            np.testing.assert_array_equal(joints + [left, 0], self.joints)
+            self.assertEqual(result.origin, (268, 7))
+            self.assertFalse(many)
+
+    def test_wide_sleeves_or_uncertain_pose_keep_full_frame(self):
+        for miss in [(None, False), (None, True)]:
+            with patch("pose_maps._detect", return_value=miss) as detect:
+                extract_pose(None, self.frame, self.joints, True, single_full=True)
+                self.assertEqual(detect.call_count, 2)
+                self.assertIs(detect.call_args.args[1], self.frame)
+        self.joints[20:22, 0] = [80, 720]
+        self.assertEqual(person_strip(self.joints, 800, 448), (0, 800))
+        self.assertEqual(person_strip(self.joints, 448, 800), (0, 448))
+
+    def test_single_warp_preserves_sequence_colours_and_padding(self):
+        labels = np.arange(25, dtype=np.uint8).reshape(5, 5)
+        pose = PoseMap((0, 0), labels, None)
+        transform = np.array([[1.4, 0., 1.7], [0., 1.4, 2.1]])
+        features, parts = pose.crop(transform, (12, 11), True)
+        old = cv2.warpAffine(_SSDP[labels], transform, (12, 11), flags=cv2.INTER_NEAREST)
+        np.testing.assert_array_equal(features, old)
+        np.testing.assert_array_equal(features, _SSDP[parts])
+
+    def test_mesa_overlaps_one_exposure_without_moving_egl(self):
+        fitting = Fitting.__new__(Fitting)
+        fitting.mesa = fitting.live_sequence = True
+        fitting.pose_worker = fitting.anchor = None
+        fitting.timings = {}
+        self.addCleanup(fitting.close)
+        owner = get_ident()
+        parts_started, rendered = Event(), Event()
+        pose, raster = object(), object()
+
+        def parts(raw, joints, crop):
+            self.assertIs(raw, self.frame)
+            self.assertIs(joints, self.joints)
+            self.assertNotEqual(get_ident(), owner)
+            parts_started.set()
+            self.assertTrue(rendered.wait(2))
+            return pose, False, 4.
+
+        def mesh(*args):
+            self.assertEqual(get_ident(), owner)
+            self.assertTrue(parts_started.wait(2))
+            rendered.set()
+            return raster
+
+        fitting._parts, fitting._mesh = parts, mesh
+        self.assertEqual(fitting._parts_and_mesh(self.frame, self.joints, MagicMock(), 0, True, True),
+                         (pose, False, raster))
+        fitting.close()
+        self.assertIsNone(fitting.pose_worker)
 
 
 class CompositionTest(unittest.TestCase):

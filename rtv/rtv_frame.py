@@ -1,8 +1,10 @@
-"""Per-frame RTV adapter. All model and EGL work stays on the engine's thread."""
+"""Per-frame RTV adapter. EGL and the recurrent generator stay on the owner thread."""
 from __future__ import annotations
 
+import logging
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -43,6 +45,8 @@ class Fitting:
         self.native_limit = self.box_head.test_topk_per_image
         self.native_score = self.box_head.test_score_thresh
         self.mesa = os.environ.get("QJ_EGL") == "mesa"
+        self.live_sequence = sequence and os.environ.get("QJ_RTV_BASELINE") != "1"
+        self.pose_worker = None
         self.mesh_size = None
         self.mixed = True
         self.timings = {}
@@ -53,6 +57,11 @@ class Fitting:
         self.anchor = self.crop = self.last_time = None
         if self.seq:
             self.processor.viton_model.reset()
+
+    def close(self):
+        if self.pose_worker is not None:
+            self.pose_worker.shutdown(wait=True)
+            self.pose_worker = None
 
     def _transform(self, joints, now, interval):
         w, h = self.size
@@ -79,7 +88,7 @@ class Fitting:
         return np.array([[sx, 0., (w - 1) / 2 - sx * x],
                          [0., sy, (h - 1) / 2 - sy * y]], dtype=np.float64)
 
-    def _mesh(self, params, index, width, height, transform, fast):
+    def _mesh(self, vertices, width, height, fast):
         # Mesa rasterises on the CPU. Only shrink the intermediate framebuffer,
         # and carry its pixel centres into the original camera coordinate system.
         scale = min(1., 640 / max(width, height)) if self.mesa and fast else 1.
@@ -89,16 +98,69 @@ class Fitting:
             self.mesh_size = (mw, mh)
         # Scale camera coordinates including translation, leaving the original
         # SMPL result, depth ordering and the renderer's texture map untouched.
-        vertices = (params["verts"][index] + params["cam_trans"][index]).detach().cpu().numpy()
         sx, sy = mesh_scale(width, height, mw, mh)
         vertices *= np.asarray([sx, sy, -1.], dtype=vertices.dtype)
-        mesh = self.body.render(vertices, height=mh, width=mw)
+        return self.body.render(vertices, height=mh, width=mw)
+
+    def _align_mesh(self, mesh, width, height, transform):
+        mw, mh = self.mesh_size
         if (mw, mh) != (width, height):
             rx, ry = width / mw, height / mh
             transform = transform @ np.array([[rx, 0, .5 * (rx - 1)],
                                                [0, ry, .5 * (ry - 1)], [0, 0, 1]])
         return cv2.warpAffine(mesh, transform, self.size,
                               flags=cv2.INTER_NEAREST if self.seq else cv2.INTER_LINEAR)
+
+    def _parts(self, raw, joints, single_full):
+        import torch
+
+        # torch.no_grad is thread-local. Never carry over a previous frame's parts.
+        started = perf_counter()
+        with torch.no_grad():
+            pose, multiple = extract_pose(self.predictor, raw, joints, self.seq, single_full=single_full)
+        return pose, multiple, (perf_counter() - started) * 1000
+
+    def _parts_and_mesh(self, raw, joints, params, index, fast, single):
+        height, width = raw.shape[:2]
+        optimise = fast and self.live_sequence
+        crop = optimise and single and self.anchor is not None
+
+        def vertices():
+            return (params["verts"][index] + params["cam_trans"][index]).detach().cpu().numpy()
+
+        if optimise and self.mesa:
+            # Finish the pose readback before dispatching DensePose to CUDA.
+            # Only this frame can be in flight, and the EGL context never moves.
+            points = vertices()
+            if self.pose_worker is None:
+                self.pose_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rtv-parts")
+            pending = self.pose_worker.submit(self._parts, raw, joints, crop)
+            try:
+                started = perf_counter()
+                mesh = self._mesh(points, width, height, fast)
+                mesh_ms = (perf_counter() - started) * 1000
+            except Exception:
+                self.close()  # Join even if Mesa failed before model cleanup.
+                raise
+            try:
+                pose, multiple, parts_ms = pending.result()
+            except RuntimeError as error:
+                # Some CUDA extensions require the original inference thread.
+                # Only retry the stateless detector, never the recurrent generator.
+                self.close()
+                if "out of memory" in str(error).lower():
+                    raise
+                logging.getLogger(__name__).warning("部位识别并行执行失败，改用串行全图模式。")
+                self.live_sequence = False
+                pose, multiple, parts_ms = self._parts(raw, joints, False)
+        else:
+            pose, multiple, parts_ms = self._parts(raw, joints, crop)
+            started = perf_counter()
+            mesh = self._mesh(vertices(), width, height, fast) if pose is not None else None
+            mesh_ms = (perf_counter() - started) * 1000
+        self.timings["parts"] = round(parts_ms, 1)
+        self.timings["mesh"] = round(mesh_ms, 1)
+        return pose, multiple, mesh
 
     def _generate(self, mesh, features, fast):
         import torch
@@ -154,9 +216,7 @@ class Fitting:
         self.predictor.aug = self.live_resize if fast else self.native_resize
         self.box_head.test_topk_per_image = 4 if fast else self.native_limit
         self.box_head.test_score_thresh = max(.35, self.native_score) if fast else self.native_score
-        pose, multiple = extract_pose(self.predictor, raw, joints, self.seq)
-        after_map = perf_counter()
-        self.timings["parts"] = round((after_map - after_body) * 1000, 1)
+        pose, multiple, raster = self._parts_and_mesh(raw, joints, params, index, fast, len(poses) == 1)
         if multiple or len(poses) > 1:
             self.hint = "multiple"
         elif self.seq and (joints[15, 1] < .07 * height or joints[[10, 11], 1].max() > .97 * height):
@@ -164,15 +224,16 @@ class Fitting:
         if pose is None:
             # Do not generate a loose garment from a skeleton and a blank/other person's map.
             return None
+        align_start = perf_counter()
         transform = self._transform(joints, start, interval)
         if transform is None:
             return None
         self.anchor = anchor
         features, parts = pose.crop(transform, self.size, self.seq)
         local_joints = joints @ transform[:, :2].T + transform[:, 2]
-        mesh = self._mesh(params, index, width, height, transform, fast)
+        mesh = self._align_mesh(raster, width, height, transform)
         after_mesh = perf_counter()
-        self.timings["mesh"] = round((after_mesh - after_map) * 1000, 1)
+        self.timings["mesh"] = round(self.timings["mesh"] + (after_mesh - align_start) * 1000, 1)
         bgra = self._generate(mesh, features, fast)
         self.timings["garment"] = round((perf_counter() - after_mesh) * 1000, 1)
         return Layer(bgra, parts, local_joints, cv2.invertAffineTransform(transform))

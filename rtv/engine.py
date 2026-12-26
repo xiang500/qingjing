@@ -117,6 +117,8 @@ class Engine:
 
     def close(self):
         import torch
+        if self.fit is not None:
+            self.fit.close()
         self.reset()
         self.item = self.fit = self.model = self.geometry = None
         gc.collect()

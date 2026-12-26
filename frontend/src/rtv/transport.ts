@@ -50,6 +50,7 @@ export interface LayerBox {
 
 export interface FrameMetrics {
   type: 'frame'
+  pipeline?: 'parallel' | 'crop' | 'standard' | 'baseline'
   layer?: LayerBox | null
   hint: '' | 'multiple' | 'full' | 'mask'
   mixed: boolean

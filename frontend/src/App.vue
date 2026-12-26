@@ -37,6 +37,7 @@ const tabs = computed(() => {
 })
 
 const activeName = computed(() => route.name)
+const inAdvisor = computed(() => activeName.value === 'assistant')
 const autoplaySeconds = Math.round(SEASON_AUTOPLAY_MS / 1000)
 
 /**
@@ -87,10 +88,10 @@ onBeforeUnmount(() => {
 
 <template>
   <el-config-provider :locale="zhCn">
-    <div class="relative flex min-h-screen flex-col">
+    <div class="relative flex flex-col" :class="inAdvisor ? 'h-dvh min-h-[22rem]' : 'min-h-screen'">
       <SeasonBackdrop />
 
-      <header class="sticky top-0 z-40 pt-3 sm:pt-4">
+      <header class="sticky top-0 z-40 shrink-0 pt-3 sm:pt-4">
         <div class="mx-auto w-full max-w-[86rem] px-4 sm:px-6">
           <div
             class="glass flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[1.35rem] px-3 py-2 sm:flex-nowrap sm:gap-3 sm:rounded-full sm:pl-4 sm:pr-2"
@@ -178,7 +179,10 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <main class="mx-auto w-full max-w-[86rem] flex-1 px-4 pb-24 pt-6 sm:px-6 sm:pt-8">
+      <main
+        class="mx-auto w-full max-w-[86rem] flex-1 px-4 sm:px-6"
+        :class="inAdvisor ? 'flex min-h-0 flex-col py-3 sm:py-4' : 'pb-24 pt-6 sm:pt-8'"
+      >
         <RouterView v-slot="{ Component }">
           <Transition name="fade" mode="out-in">
             <component :is="Component" />
@@ -186,7 +190,7 @@ onBeforeUnmount(() => {
         </RouterView>
       </main>
 
-      <footer class="relative border-t border-ink-700/40 py-6">
+      <footer v-if="!inAdvisor" class="relative border-t border-ink-700/40 py-6">
         <div
           class="mx-auto flex w-full max-w-[86rem] flex-col items-center justify-between gap-2 px-5 text-[11px] text-mist-500 sm:flex-row sm:px-6"
         >

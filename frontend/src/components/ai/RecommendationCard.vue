@@ -66,7 +66,7 @@ const totalWears = () => props.recommendation.items.reduce((sum, item) => sum + 
           <span class="size-1 rounded-full bg-gold-300" />
           {{ recommendation.adjustmentSource === 'local' ? '本地调整' : recommendation.adjustmentSource === 'online' ? 'AI 调整' : 'AI 搭配' }}
         </span>
-        <span class="truncate text-xs text-mist-200">{{ recommendation.name }}</span>
+        <span class="min-w-0 text-sm font-medium text-mist-100 [overflow-wrap:anywhere] sm:text-[15px]">{{ recommendation.name }}</span>
         <span v-if="recommendation.occasion" class="shrink-0 text-[10px] text-mist-500">
           · {{ recommendation.occasion }}
         </span>
@@ -81,7 +81,7 @@ const totalWears = () => props.recommendation.items.reduce((sum, item) => sum + 
 
     <!-- 推荐理由 · 穿着数据 · 采纳操作 -->
     <div class="space-y-3 p-3.5">
-      <p v-if="recommendation.reason" class="text-xs leading-[1.85] text-mist-400">
+      <p v-if="recommendation.reason" class="whitespace-pre-line text-sm leading-[1.8] text-mist-200 [overflow-wrap:anywhere] sm:text-[15px]">
         {{ recommendation.reason }}
       </p>
 
